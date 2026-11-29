@@ -95,6 +95,21 @@ mv ~/.dsh/xj-bridge/trash/<时间戳>/sdcard/Download/DSH-Go/xxx /sdcard/Downloa
 
 **说清楚风险**：shell 等于 proot 里的 root。它能读到 `/root/.dsh` 下的东西（包括 DSH 的配置和 key），也能装任何包。挡的那几条只是防手滑，不是沙箱。所以这个工具默认关、每次弹确认，确认框里会把命令原文念给你看。真不放心就别开。
 
+
+## 看门狗（自动拉起）
+
+`watchdog.sh` 每 30 秒检查一次桥；不在就带着 `XJ_WORKER_URL` 重新拉起来。
+
+```sh
+setsid nohup ~/.dsh/xj-bridge/watchdog.sh >/dev/null 2>&1 < /dev/null &
+```
+
+- 状态：`cat ~/.dsh/xj-bridge/watchdog.pid` 看 pid，`kill -0` 判断活着没
+- 日志：`~/.dsh/xj-bridge/watchdog.log`（什么时候拉起的、为什么拉起）
+- `~/.bashrc` 里有一段钩子：打开终端时如果看门狗不在，就自动起
+
+注意：proot 不是系统服务，手机重启后要先打开一次 DSH 的终端（触发 bashrc），桥才会回来。
+
 ## 安全边界
 
 - 只绑 `127.0.0.1`，token 不匹配一律 401；Worker 那边下单也要同一个 token，没它谁也投不进来
