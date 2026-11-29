@@ -32,6 +32,9 @@
   .item .acts button { flex:1; padding:6px 0; font-size:12px; }
   .ok { color:#1f9d55; } .no { color:#e03131; }
   .empty { font-size:12.5px; color:var(--sub); padding:14px 0; }
+  .item .setrow { display:flex; flex-wrap:wrap; gap:2px; margin-top:6px; }
+  .item .setrow span { width:18px; height:18px; border-radius:4px; background:#f0f2f5; display:flex; align-items:center; justify-content:center; }
+  .item .setrow svg { width:14px; height:14px; }
 </style>
 </head>
 <body>
@@ -72,6 +75,9 @@
 
 <div class="sec" id="rej-title" style="display:none">这批被丢掉的</div>
 <div id="rej"></div>
+
+<div class="sec">套装</div>
+<div class="grid" id="sets"></div>
 
 <div class="sec">待审核</div>
 <div class="grid" id="pending"></div>
@@ -131,6 +137,37 @@ function card(it, live) {
   }
   return d;
 }
+/* 套装：同 setId 的一组，展示整套价与折扣，可一键把整套待审的上架 */
+function setCard(s, pendIds) {
+  const d = document.createElement('div');
+  d.className = 'item';
+  const off = (s.discount * 10).toFixed(1).replace(/\.0$/, '');
+  d.innerHTML = '<div class="nm">' + s.name + ' <span class="tag rare">整套 ' + off + ' 折</span></div>'
+    + '<div class="meta">' + s.count + ' 件 · 原价 ' + s.price + ' 贝 → 整套 ' + s.setPrice + ' 贝'
+    + (s.pending ? ' · ' + s.pending + ' 件待审' : '') + '</div>';
+  if (pendIds.length) {
+    const acts = document.createElement('div');
+    acts.className = 'acts';
+    const b = document.createElement('button');
+    b.className = 'primary';
+    b.textContent = '整套上架（' + pendIds.length + '）';
+    b.onclick = () => decideMany(pendIds, b);
+    acts.appendChild(b);
+    d.appendChild(acts);
+  }
+  return d;
+}
+async function decideMany(ids, btn) {
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const r = await fetch('/api/deco?action=decide', { method: 'POST', headers: h(), body: JSON.stringify({ ids, decision: 'approve' }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    toastMsg('整套上架了 ' + (j.count || ids.length) + ' 件');
+    load();
+  } catch (e) { showErr('整套上架失败：' + (e.message || e)); }
+  finally { btn.disabled = false; }
+}
 function showErr(msg) {
   const e = $('err');
   if (!msg) { e.style.display = 'none'; e.textContent = ''; return; }
@@ -160,6 +197,12 @@ async function load() {
       d.appendChild(acts);
       $('trash').appendChild(d);
     });
+    $('sets').innerHTML = '';
+    (j.sets || []).forEach(s => {
+      const pendIds = (j.pending || []).filter(x => x.setId === s.id).map(x => x.id);
+      $('sets').appendChild(setCard(s, pendIds));
+    });
+    if (!(j.sets || []).length) $('sets').innerHTML = '<div class="empty">还没有成套的（一套要至少 2 件上架）</div>';
     if (!(j.rejected || []).length) $('trash').innerHTML = '<div class="empty">还没有丢掉的</div>';
     if (!(j.pending || []).length) $('pending').innerHTML = '<div class="empty">还没有待审的</div>';
     if (!(j.shop || []).length) $('shop').innerHTML = '<div class="empty">货架还是空的</div>';

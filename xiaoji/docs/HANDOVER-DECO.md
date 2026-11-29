@@ -50,10 +50,10 @@ xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开�
 
 | 调用 | 作用 |
 |---|---|
-| `GET ?action=list` | 返回 `{templates, pending, shop}` |
+| `GET ?action=list` | 返回 `{templates, pending, shop, sets, rejected}`；`sets` 是套装分组（见 §5.5） |
 | `POST ?action=generate` | body `{count≤6, style, theme}` → 生成一批 |
 | `POST ?action=variant` | body `{id, count≤4}` → 基于某件出变体 |
-| `POST ?action=decide` | body `{id, decision:'approve'|'reject'}` |
+| `POST ?action=decide` | body `{id, decision:'approve'|'reject'\|'restore'\|'delete'}`；也支持 `{ids:[...], decision:'approve'}` 批量上架（整套用） |
 
 除 `list` 外都要 `x-xj-key`（= Worker 的 `APP_TOKEN`；页面上填在设置「站点口令」）。
 
@@ -63,24 +63,34 @@ xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开�
 2. **`decoSig(svg)`**：图元序列 + 主色集合当指纹。同批重复、或与最近 30 条历史撞指纹 → 直接丢，理由写进 `rejected`。
 3. **提示词里的多样性约束**：每件必须在「主形 / 主色 / 占位」三项上与同批其它件明显不同；并把最近 12 个已上架名字塞进去，明确“别做雷同的”。
 4. 温度 1.05。
+5. **few-shot 随机化**（`decoFewShot`）：每次从「3 件基础模板随机 1 件 + 历史里已上架/待审的真货随机 1~2 件」凑 2~3 个参照。参照只给画法（线条/圆角/上色），明令不许照抄造型。
+6. **构图轮换**（`DECO_LAYOUTS` + KV `deco_layouts`）：8 种构图骨架（居中/偏心/满幅/叠层/对角/堆叠/对称/大留白），每次抽一个，最近 2 批用过的排除，最近 6 批存 KV。
+7. **三轴强制分配**（`decoAxes`）：生成前就把每件的「主形 / 主色 / 占位」定好写进提示词，顺序即输出顺序，同批内不重复。
+
+## 5.5 套装（setId）
+
+- `generate` 整批共用一个 `setId`（`set-<base36 时间戳>`），每件带 `setName`（风格·主题）、`setIndex`、`setDiscount`（≥3 件 0.85，否则 0.9）；`variant` 继承原件的 setId。
+- `list` 的 `sets[]` = `{id, name, style, discount, count, pending, price, setPrice, itemIds}`，`setPrice = round(price × discount)`。
+- 老数据没有 setId：按 `batch` 名兜底成组（`legacy:` 前缀），不用改 KV。**一套至少 2 件上架才显示。**
+- 工作台「套装」区可一键「整套上架」，走 `decide {ids:[...]}`。
 
 ## 6. 渲染注意（踩过的坑）
 
 - 工作台**不要用 `<img src="data:image/svg+xml,...">`**：模板缺 `xmlns` 会破图、且 SW 会缓存旧页面。现在是**内联 SVG**（`<div class="thumb">` 直接塞 `<svg>`），最稳。
-- `sw.js` 里 `.html` 走网络优先，`VERSION` 改过要升（当前 `xj-v2`）。
+- `sw.js` 里 `.html` 走网络优先，`VERSION` 改过要升（当前 `xj-v3`）。
 - 工作台上线后如果看到破图/旧内容：**关标签重开**，不是下拉刷新。
 
 ## 7. 已知问题
 
-1. **雷同**：已加约束 + 去重，但仍可能出现“同风格不同名字、画得差不多”。下一步可考虑：few-shot 随机化（每次从 3 个模板里随机抽 1~2 个）+ 强制构图轮换（竖直/横向/圆形各来一个）。
+1. **雷同**：已上 few-shot 随机化 + 构图轮换 + 三轴强制分配（2026-11-30）。若仍雷同，下一步是三轴梯度改成"每批固定 2 个轴、只轮换 1 个"，或给 flash 档换更强模型。
 2. **`error code: 1042`**：生成时模型接口返回这个（不是 JSON）。已改成把原文带进错误信息。怀疑是云端 `cfg`（`/api/cfg`）里的 base/model 与网页不一致，或额度/模型名问题。**排查第一步：在网页设置里点一次「保存设置」**，再生成。
 3. **模型档位**：当前用网页配置里的模型（flash 档）。复杂家具容易糊，可考虑单独给上新配一个更强的模型（参考「提炼记忆的模型」那种独立配置）。
-4. **画风校准**：模板只有 3 件（暖光台灯/窗边盆栽/小书架），few-shot 多样性不足，也是雷同来源之一。
+4. **画风校准**：基础模板仍只有 3 件，但现在会混入历史真货当参照，参照池会随上架量自己变丰富。
 
 ## 8. 下一步（按性价比）
 
-1. **few-shot 随机化** + 构图轮换指令（便宜，直接治雷同）
-2. **套装**：一批生成时带 `setId`，商城按套展示、整套打折
+1. ~~few-shot 随机化 + 构图轮换~~ 已完成（2026-11-30，见 §5.5）
+2. ~~套装 setId + 整套打折~~ 骨架已完成；还差「买整套」真正扣贝（现在只有展示与整套上架）
 3. **房间内预览**：工作台把候选放进房间对应 `slot` 渲染，看比例和配色
 4. **图鉴/收集**：稀有度已就绪，可加“已收集 N/总数”
 5. **季节/节日批次**：按日期自动出限定

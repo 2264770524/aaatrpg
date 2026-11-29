@@ -754,6 +754,22 @@ const DECO_TEMPLATES = [
     svg: '<svg viewBox="0 0 100 100"><rect x="18" y="30" width="64" height="52" rx="4" fill="#b98b5e"/><rect x="18" y="52" width="64" height="4" fill="#8d6744"/><rect x="24" y="36" width="8" height="14" fill="#7aa6c2"/><rect x="34" y="34" width="7" height="16" fill="#d08a6a"/><rect x="43" y="38" width="9" height="12" fill="#9bb87a"/><rect x="24" y="58" width="9" height="18" fill="#c7a06a"/><rect x="35" y="60" width="7" height="16" fill="#8aa2c4"/></svg>' }
 ];
 
+/* 构图骨架：每批抽一个，并记住最近用过的不重样。治「造型都一样」比堆提示词更直接 */
+const DECO_LAYOUTS = [
+  { key: 'center',  zh: '居中单主体，主体占画面六成，四周均匀留白' },
+  { key: 'offctr',  zh: '偏心构图，主体压左下，右上角空出一块' },
+  { key: 'fullbleed', zh: '贴边满幅，主体顶到画布边缘，只留 4~6 的边距' },
+  { key: 'layered', zh: '前后叠层，一块大的后景 + 一件小的前景，靠遮挡拉开层次' },
+  { key: 'diag',    zh: '对角线走向，主体从左下往右上倾斜摆放' },
+  { key: 'stack',   zh: '垂直堆叠，从下往上三层，越往上越小' },
+  { key: 'mirror',  zh: '左右对称，中轴两侧各一件互相呼应的小件' },
+  { key: 'negative', zh: '大面积留白，主体只占三成五，其余全是空' }
+];
+/* 每件必须拉开的三轴（主形 / 主色 / 占位），避免同批撞车 */
+const DECO_SHAPES = ['竖向高挑', '横向宽扁', '圆形团块', '组合拼接', '不规则异形'];
+const DECO_COLORS = ['暖红橙', '冷蓝青', '木质暖棕', '草绿米白', '灰白低饱和', '紫粉', '金色点缀'];
+const DECO_FILLS = ['小巧（占画面约三成）', '中等（约五成五）', '占满（约八成）'];
+
 const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小家具/摆件，用 SVG 画。
 硬性要求：
 - 输出严格 JSON 数组，不要任何解释、不要 markdown 代码块
@@ -763,6 +779,65 @@ const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小�
 - 线条粗细 1.5~2.5，圆角，暖色系，和手绘小房间协调
 - 每件体积控制在 3KB 以内
 - 【多样性】同一批里，每件必须在这三项上和其它件明显不同：主形（竖直 / 横向 / 圆形 / 组合）、主色（色相要拉开）、占位（小巧 / 中等 / 占满）。禁止把样例的构图原样复制一遍。`;
+
+/* ===== few-shot 随机化 =====
+   原来固定喂那 3 件模板，模型就学会了一模一样的构图。现在每次从「基础模板 + 已上架真货」里
+   随机抽 k 件：基础模板保底 1 件，其余从历史里抽，教程和审美都不重合。 */
+function decoFewShot(history, k) {
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const pool = [];
+  const sigs = new Set();
+  const base = pick(DECO_TEMPLATES);
+  pool.push({ name: base.name, svg: base.svg });
+  sigs.add(decoSig(base.svg));
+  // 已上架真货优先，不够再拿待审的（都经过了校验），保证参照物够多样
+  const bag = history
+    .filter(x => x.svg && (x.state === 'shop' || x.state === 'pending') && !sigs.has(decoSig(x.svg)))
+    .sort((a, b) => (a.state === 'shop' ? 1 : 0) - (b.state === 'shop' ? 1 : 0))
+    .slice(-60);
+  let guard = 0;
+  while (pool.length < k && bag.length && guard++ < 200) {
+    const it = bag.splice(Math.floor(Math.random() * bag.length), 1)[0];
+    if (!it) continue;
+    const sig = decoSig(it.svg);
+    if (sigs.has(sig)) continue;
+    sigs.add(sig);
+    pool.push({ name: it.name, svg: it.svg });
+  }
+  return pool;
+}
+
+/* ===== 构图轮换：记住最近两批用过的骨架，这次挑个没用过的 ===== */
+async function readLayoutHist(env) {
+  try { const v = JSON.parse(await env.XJ_KV.get('deco_layouts') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+async function pushLayoutHist(env, key) {
+  const h = await readLayoutHist(env);
+  h.push(key);
+  await env.XJ_KV.put('deco_layouts', JSON.stringify(h.slice(-6)));
+}
+function decoPickLayout(recent) {
+  const banned = new Set((recent || []).slice(-2));
+  let pool = DECO_LAYOUTS.filter(l => !banned.has(l.key));
+  if (!pool.length) pool = DECO_LAYOUTS;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/* ===== 三轴分配：同批内主形/主色/占位尽量不重复 ===== */
+function decoAxes(n) {
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const out = [], used = new Set();
+  for (let i = 0; i < n; i++) {
+    let s, c, f, key, guard = 0;
+    do {
+      s = pick(DECO_SHAPES); c = pick(DECO_COLORS); f = pick(DECO_FILLS);
+      key = s + '|' + c + '|' + f;
+    } while (used.has(key) && guard++ < 60);
+    used.add(key);
+    out.push({ shape: s, color: c, fill: f });
+  }
+  return out;
+}
 
 /* 造型指纹：图元序列 + 主色集合。太像的直接判重 */
 function decoSig(svg) {
@@ -798,6 +873,12 @@ async function decoGenerate(env, count, styleKey, theme) {
   const history = await readDeco(env);
   const recentNames = history.filter(x => x.state === 'shop').slice(-12).map(x => x.name);
   const recentSigs = new Set(history.slice(-30).map(x => decoSig(x.svg)));
+  // 每次随机抽 few-shot（1 件基础模板 + 1~2 件已上架真货），构图骨架也轮换
+  const fewShot = decoFewShot(history, Math.random() < 0.5 ? 2 : 3);
+  const layout = decoPickLayout(await readLayoutHist(env));
+  await pushLayoutHist(env, layout.key);
+  const axes = decoAxes(n);
+  const axisLines = axes.map((a, i) => (i + 1) + '. 主形 ' + a.shape + ' / 主色 ' + a.color + ' / 占位 ' + a.fill).join('\n');
   const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
@@ -809,8 +890,10 @@ async function decoGenerate(env, count, styleKey, theme) {
           (st ? '风格：' + st.zh + '（' + st.hint + '）。这一批必须统一在这个风格里。\n' : '')
           + (themeText ? '主题：' + themeText + '。所有单品要能围绕这个主题成套。\n' : '')
           + (recentNames.length ? '已经上过这些，别再做造型雷同的：' + recentNames.join('、') + '\n' : '')
-          + '参考这三件的画法（线条、圆角、配色），再生成 ' + n + ' 件新的，不要照抄：\n'
-          + DECO_TEMPLATES.map(t => t.name + '：' + t.svg).join('\n') }
+          + '这一批统一用这个构图层（每件都按它摆）：' + layout.zh + '。\n'
+          + '每件的主形 / 主色 / 占位按下表执行，顺序就是输出顺序，不许互换：\n' + axisLines + '\n'
+          + '下面 ' + fewShot.length + ' 件只是画法参照（线条粗细、圆角、上色手感），造型、物体、构图一律不要照抄，也不要再出现它们本身：\n'
+          + fewShot.map(t => t.name + '：' + t.svg).join('\n') }
       ]
     })
   });
@@ -828,6 +911,10 @@ async function decoGenerate(env, count, styleKey, theme) {
     throw new Error('模型输出的 JSON 解析失败：' + head);
   }
   const now = Date.now();
+  // 套装骨架：整批同一个 setId，前端按 setId 成组展示、算整套价
+  const setId = 'set-' + now.toString(36);
+  const setName = (st ? st.zh : '今日') + (themeText ? '·' + themeText : '');
+  const setDiscount = n >= 3 ? 0.85 : 0.9;
   const passed = [], rejected = [];
   const batchSigs = new Set();
   arr.slice(0, 8).forEach((it, i) => {
@@ -846,7 +933,8 @@ async function decoGenerate(env, count, styleKey, theme) {
       price: price,
       note: String((it && it.note) || '').slice(0, 30),
       style: st ? st.zh : '',
-      batch: (st ? st.zh : '今日') + (themeText ? '·' + themeText : ''),
+      batch: setName,
+      setId, setName, setIndex: i, setDiscount,
       rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
       svg: String(svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(),
@@ -855,7 +943,7 @@ async function decoGenerate(env, count, styleKey, theme) {
   });
   const list = await readDeco(env);
   await writeDeco(env, list.concat(passed));
-  return { passed, rejected };
+  return { passed, rejected, set: { id: setId, name: setName, discount: setDiscount, count: passed.length } };
 }
 
 async function decoVariant(env, id, n) {
@@ -902,6 +990,8 @@ async function decoVariant(env, id, n) {
       slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : base.slot,
       price, note: String((it && it.note) || '').slice(0, 30),
       style: base.style || '', batch: (base.batch || '') + '·变体',
+      setId: base.setId || '', setName: base.setName || '', setIndex: base.setIndex,
+      setDiscount: base.setDiscount,
       rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
       variantOf: base.id,
       svg: String(svgOut).slice(0, 20000),
@@ -920,6 +1010,36 @@ async function writeDeco(env, list) {
   await env.XJ_KV.put('deco', JSON.stringify(list.slice(-200)));
 }
 
+/* 套装分组：同一个 setId 下的件凑成一套，打折按 setDiscount 算整套价 */
+function decoSets(list) {
+  const by = new Map();
+  // 新数据用 setId 分组；老数据没 setId，按 batch 名兜底凑套（不改 KV 里的历史）
+  list.filter(x => x.state !== 'deleted' && (x.setId || x.batch)).forEach(x => {
+    const key = x.setId || ('legacy:' + x.batch);
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(x);
+  });
+  const out = [];
+  by.forEach((items, id) => {
+    const shop = items.filter(x => x.state === 'shop');
+    if (shop.length < 2) return; // 一件不叫套装
+    const all = shop.reduce((a, b) => a + (Number(b.price) || 0), 0);
+    const discount = Number(items[0].setDiscount) || 0.9;
+    out.push({
+      id,
+      name: items[0].setName || items[0].batch || '套装',
+      style: items[0].style || '',
+      discount,
+      count: shop.length,
+      pending: items.filter(x => x.state === 'pending').length,
+      price: all,
+      setPrice: Math.round(all * discount),
+      itemIds: shop.map(x => x.id)
+    });
+  });
+  return out.sort((a, b) => b.count - a.count);
+}
+
 async function decoApi(request, env, url) {
   if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
   const action = url.searchParams.get('action') || '';
@@ -930,6 +1050,7 @@ async function decoApi(request, env, url) {
       templates: DECO_TEMPLATES,
       pending: list.filter(x => x.state === 'pending'),
       shop: list.filter(x => x.state === 'shop'),
+      sets: decoSets(list),
       rejected: list.filter(x => x.state === 'rejected').slice(-40)
     }, 200, request);
   }
@@ -949,15 +1070,23 @@ async function decoApi(request, env, url) {
   }
   if (action === 'decide') {
     const list = await readDeco(env);
-    const it = list.find(x => x.id === body.id);
-    if (!it) return json({ ok: false, error: '没这件' }, 404, request);
-    if (body.decision === 'approve') it.state = 'shop';
-    else if (body.decision === 'reject') it.state = 'rejected';
-    else if (body.decision === 'restore') it.state = 'pending';
-    else if (body.decision === 'delete') it.state = 'deleted';
-    else return json({ ok: false, error: 'decision 只能是 approve / reject / restore / delete' }, 400, request);
+    // 套装一键上架：ids 批量走同一条 decision
+    const ids = Array.isArray(body.ids) && body.ids.length ? body.ids.map(String) : [String(body.id || '')];
+    if (body.decision !== 'approve' && ids.length > 1) return json({ ok: false, error: '批量只支持 approve' }, 400, request);
+    const done = [];
+    for (const id of ids) {
+      const it = list.find(x => x.id === id);
+      if (!it) continue;
+      if (body.decision === 'approve') it.state = 'shop';
+      else if (body.decision === 'reject') it.state = 'rejected';
+      else if (body.decision === 'restore') it.state = 'pending';
+      else if (body.decision === 'delete') it.state = 'deleted';
+      else return json({ ok: false, error: 'decision 只能是 approve / reject / restore / delete' }, 400, request);
+      done.push({ id: it.id, state: it.state });
+    }
+    if (!done.length) return json({ ok: false, error: '没这件' }, 404, request);
     await writeDeco(env, list);
-    return json({ ok: true, id: it.id, state: it.state }, 200, request);
+    return json({ ok: true, ids: done.map(x => x.id), count: done.length, state: done[0].state }, 200, request);
   }
   return json({ ok: false, error: 'action 不认识' }, 400, request);
 }
