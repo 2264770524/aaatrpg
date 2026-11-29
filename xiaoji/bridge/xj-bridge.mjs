@@ -37,7 +37,11 @@ const PROFILE = process.env.XJ_PROFILE || 'web'
 const WORKER = (process.env.XJ_WORKER_URL || '').replace(/\/$/, '')
 // 文件操作的授权根目录：只在这些目录里能读写，别的地方一律拒绝
 const FS_ROOTS = (process.env.XJ_FS_ROOTS
-  || ['/sdcard/Download/DSH-Go', '/sdcard/Documents', '/root/workspace'].join(':'))
+  || [
+    '/sdcard/Download/DSH-Go', '/sdcard/Documents',
+    '/storage/emulated/0/Download/DSH-Go', '/storage/emulated/0/Documents',
+    '/root/workspace'
+  ].join(':'))
   .split(':').map(x => x.trim()).filter(Boolean)
 const TRASH = path.join(HOME_DIR, 'trash')
 const BACKUPS = path.join(HOME_DIR, 'backups')
@@ -428,7 +432,7 @@ server.listen(PORT, '127.0.0.1', () => {
 if (WORKER) {
   const claim = async () => {
     try {
-      const r = await fetch(WORKER + '/api/job?token=' + encodeURIComponent(TOKEN))
+      const r = await fetch(WORKER + '/api/job?claim=1&token=' + encodeURIComponent(TOKEN))
       const j = await r.json()
       if (!j || !j.job) return
       const { id, payload } = j.job
@@ -437,11 +441,12 @@ if (WORKER) {
         : payload && payload.op === 'shell'
           ? await shellOp(payload).catch(e => ({ ok: false, error: String(e.message || e) }))
           : await build(payload || {})
-      await fetch(WORKER + '/api/job/result', {
+      const rr = await fetch(WORKER + '/api/job', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token: TOKEN, id, result: out })
+        body: JSON.stringify({ action: 'done', token: TOKEN, id: id, result: out })
       })
+      if (!rr.ok) console.log('[job] 回写失败', rr.status, (await rr.text()).slice(0, 120))
       console.log('[job]', id, out.ok ? 'ok' : 'fail')
     } catch (e) { /* 离线就下一轮再说 */ }
   }
