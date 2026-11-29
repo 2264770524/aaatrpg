@@ -119,7 +119,10 @@ function card(it, live) {
     const b = document.createElement('button');
     b.textContent = '丢掉';
     b.className = 'ghost';
-    b.onclick = () => decide(it.id, 'reject', d);
+    b.onclick = () => {
+      if (!window.confirm('确定丢掉「' + it.name + '」？\n\n丢掉后还能在下面的「已丢掉的」里捞回来。')) return;
+      decide(it.id, 'reject', d);
+    };
     const v = document.createElement('button');
     v.textContent = '变体';
     v.onclick = () => makeVariant(it.id, v);
