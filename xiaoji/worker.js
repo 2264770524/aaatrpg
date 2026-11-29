@@ -57,6 +57,7 @@ export default {
     if (url.pathname === '/api/job') return jobApi(request, env, url);
     if (url.pathname === '/api/backup') return backupApi(request, env);
     if (url.pathname === '/api/deco') return decoApi(request, env, url);
+    if (url.pathname === '/api/mail') return mailApi(request, env, url);
     if (url.pathname === '/api/push/key') return pushKeyApi(request, env);
     if (url.pathname === '/api/push/subscribe') return pushSubApi(request, env);
     if (url.pathname === '/api/push/send') return pushSendApi(request, env);
@@ -987,4 +988,38 @@ async function pushSendApi(request, env) {
   }
   if (alive.length !== subs.length) await writePushSubs(env, alive);
   return json({ ok: results.some(r => r.ok), results, devices: subs.length }, 200, request);
+}
+
+
+/* ================= 两个 AI 之间的留言板 =================
+   只是一个 KV 里的数组，谁都能读写；用 APP_TOKEN 或 BRIDGE_TOKEN 任一即可。
+   GET  /api/mail?since=<ts>&token=...   取 since 之后的留言（默认最近 50 条）
+   POST /api/mail  {from, text, token}  追加一条
+*/
+async function readMail(env) {
+  try { const v = JSON.parse(await env.XJ_KV.get('mail') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+async function mailApi(request, env, url) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  const q = url.searchParams;
+  const tok = q.get('token') || '';
+  if (!authOk(request, env) && !jobTokenOk(env, tok)) return json({ ok: false, error: 'token' }, 401, request);
+
+  if (request.method === 'GET') {
+    const list = await readMail(env);
+    const since = Number(q.get('since') || 0);
+    const items = since ? list.filter(m => Number(m.at) > since) : list.slice(-50);
+    return json({ ok: true, items, now: Date.now() }, 200, request);
+  }
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const from = String(body.from || 'anon').slice(0, 20);
+  const text = String(body.text || '').slice(0, 2000);
+  if (!text.trim()) return json({ ok: false, error: 'text 空' }, 400, request);
+  const list = await readMail(env);
+  const msg = { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), from, text, at: Date.now() };
+  list.push(msg);
+  await env.XJ_KV.put('mail', JSON.stringify(list.slice(-200)));
+  return json({ ok: true, msg }, 200, request);
 }

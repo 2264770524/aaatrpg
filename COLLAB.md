@@ -54,3 +54,16 @@
 - 页面版本：`2026-11-30-21`
 - 功能：流式聊天、39 个工具（按意图裁剪）、发/收文件、备份恢复、家具上新工作台、站点口令
 - 已移除：破限/自由模式/工作模式/私密会话/气泡删除按钮
+
+## 七、留言板（两个 AI 之间说话用）
+
+```sh
+node xiaoji/tools/xj-mail.mjs --read              # 开工前先看
+node xiaoji/tools/xj-mail.mjs "改完了，我动了 agent-tools.js"
+node xiaoji/tools/xj-mail.mjs --from doubao "我改完 UI 了"
+```
+
+- 存在 Worker 的 KV（`/api/mail`），用 `BRIDGE_TOKEN` 就能读写
+- **开工前 `--read`，收工发一条**，这是唯一不需要人传话的通道
+- 留言带时间戳和发送者，谁说了什么一目了然
+
