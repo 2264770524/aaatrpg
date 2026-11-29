@@ -35,7 +35,11 @@
     opt = opt || {};
     var r = await fetch(path, {
       method: opt.method || (opt.body ? 'POST' : 'GET'),
-      headers: { 'Content-Type': 'application/json' },
+      headers: (function () {
+        var h = { 'Content-Type': 'application/json' };
+        try { var tok = String((S() || {}).appToken || '').trim(); if (tok) h['x-xj-key'] = tok; } catch (e) {}
+        return h;
+      })(),
       body: opt.body ? JSON.stringify(opt.body) : undefined
     });
     var j = {};

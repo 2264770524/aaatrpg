@@ -50,6 +50,9 @@ CI=1 npx wrangler deploy --config wrangler.toml
 npx wrangler secret put RESEND_KEY     # 发邮件
 npx wrangler secret put SEARCH_KEY     # 联网搜索（Serper / Tavily）
 npx wrangler secret put BRIDGE_TOKEN   # 要用施工桥时必填
+npx wrangler secret put APP_TOKEN      # 写接口口令（推荐，配了页面里要填一次）
+npx wrangler secret put MAIL_TO        # 收件人白名单，防止 /api/notify 被当中继
+npx wrangler secret put SITE_ORIGIN    # 允许跨域的来源，不配就不发 CORS 头
 ```
 
 ## 智能体

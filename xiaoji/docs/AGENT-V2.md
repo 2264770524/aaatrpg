@@ -69,6 +69,35 @@ cd public && python3 -m http.server 8899
 # http://127.0.0.1:8899/index.html
 ```
 
+
+## 工作模式（写代码、装插件、改文件）
+
+设置 → 聊天行为 → **工作模式**。打开后这一轮换一套人格，不是加几句话：
+
+- 系统提示换成 `buildWorkPrompt()`：目标导向、先给 1~3 步计划、直接动手、做完自检再汇报
+- 不带账本/记忆/天气/情绪底色，也不要求 `|||` 分条和短句
+- 强行走智能体：工具步数抬到 6 步以上、temperature 0.4、工具结果放宽到 3000 字
+- **不提炼记忆**（工作对话不污染人格记忆）
+- 回复不拆条（`splitParts()` 直接返回整段），支持 ```` ``` ```` 代码块：等宽字体 + 复制按钮
+
+工作模式优先于自由模式，两者互斥。
+
+## 安全：写接口的口令
+
+Worker 有三个可选变量，配了就生效，不配就保持原样（方便先跑起来）：
+
+| 变量 | 作用 |
+|---|---|
+| `APP_TOKEN` | 写接口口令。配了以后 `/api/notify`、`/api/cfg`、`/api/snapshot`、`/api/schedule`、`/api/brief`、`/api/job` 下单都要带 `x-xj-key`；页面在设置里填「站点口令」即可 |
+| `MAIL_TO` | 收件人白名单（逗号分隔）。配了以后只允许发给这些地址，`/api/notify` 不再是开放中继 |
+| `SITE_ORIGIN` | 允许跨域的来源。不配就不发任何 CORS 头（同源照常可用） |
+
+```bash
+npx wrangler secret put APP_TOKEN
+npx wrangler secret put MAIL_TO      # 例：a@b.com,c@d.com
+npx wrangler secret put SITE_ORIGIN  # 例：https://xiaoji.xxx.workers.dev
+```
+
 ## 让它真的干活：插件施工桥
 
 `build_plugin`、`phone_files`、`run_shell` 都需要手机上有 `xj-bridge` 在跑（只绑 127.0.0.1，页面不直连，走 Worker 队列领单）。装法和原理见 `xj-bridge/README.md`。装上之后小机只说「做插件」就行：它写代码 → 桥上跑官方检查器 → 不过就改 → 过了自动 `dsh plugin add`，App 里按钮直接出现。

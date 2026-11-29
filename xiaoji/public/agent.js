@@ -195,7 +195,7 @@
 
         results.forEach(function (st, idx) {
           var c = (parallel[idx] || serial[idx - parallel.length]);
-          var payload = clip(JSON.stringify(st.out), 900);
+          var payload = clip(JSON.stringify(st.out), Math.max(400, Math.min(6000, Number(ctx.resultChars) || 900)));
           if (!nativeMode) { msgs.push({ role: 'user', content: '[工具结果 ' + st.tool + '] ' + payload }); }
           else { msgs.push({ role: 'tool', tool_call_id: c.id, content: payload }); }
         });

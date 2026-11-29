@@ -12,16 +12,23 @@ export default {
   },
   async fetch(request, env, ctx) {
     pickKey(env);
+    SITE_ORIGIN = String(env.SITE_ORIGIN || '').trim();
     const url = new URL(request.url);
     if (url.pathname === '/api/notify') {
+      const no = needAuth(request, env); if (no) return no;
       if (request.method === 'OPTIONS') {
         return new Response(null, { headers: cors(request) });
       }
       if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
       let body = {};
       try { body = await request.json(); } catch (e) {}
-      const to = body.to;
+      const to = String(body.to || '').trim();
       if (!to) return json({ ok: false, error: 'no recipient' }, 400, request);
+      // 白名单：只在 MAIL_TO 里配过的地址能发，避免被人拿去当开放中继
+      const allow = String(env.MAIL_TO || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+      if (allow.length && allow.indexOf(to.toLowerCase()) < 0) {
+        return json({ ok: false, error: '这个收件地址不在白名单里' }, 403, request);
+      }
       const payload = {
         from: '小机 <onboarding@resend.dev>',
         to: [to],
@@ -37,11 +44,11 @@ export default {
       if (!r.ok) return json({ ok: false, error: t.slice(0, 300) }, 502, request);
       return json({ ok: true, id: t }, 200, request);
     }
-    if (url.pathname === '/api/schedule') return scheduleApi(request, env, url);
+    if (url.pathname === '/api/schedule') { const no = needAuth(request, env); if (no) return no; return scheduleApi(request, env, url); }
     if (url.pathname === '/api/seen') return seenApi(request, env);
-    if (url.pathname === '/api/cfg') return cfgApi(request, env);
-    if (url.pathname === '/api/snapshot') return snapshotApi(request, env);
-    if (url.pathname === '/api/brief') return briefApi(request, env);
+    if (url.pathname === '/api/cfg') { const no = needAuth(request, env); if (no) return no; return cfgApi(request, env); }
+    if (url.pathname === '/api/snapshot') { const no = needAuth(request, env); if (no) return no; return snapshotApi(request, env); }
+    if (url.pathname === '/api/brief') { const no = needAuth(request, env); if (no) return no; return briefApi(request, env); }
     if (url.pathname === '/api/ctx') return ctxApi(request);
     if (url.pathname === '/api/search') return searchApi(request, env, url);
     if (url.pathname === '/api/proxy') return proxyApi(request, env, url);
@@ -59,12 +66,29 @@ export default {
   },
 };
 
+// 只对自己站点回 CORS；没配 SITE_ORIGIN 就不发任何跨域头（同源本来不需要）
+let SITE_ORIGIN = '';
 function cors(request) {
+  const origin = request.headers.get('origin') || '';
+  if (!SITE_ORIGIN || !origin) return {};
+  if (origin !== SITE_ORIGIN) return {};
   return {
-    'access-control-allow-origin': new URL(request.url).origin,
-    'access-control-allow-methods': 'POST, OPTIONS',
-    'access-control-allow-headers': 'content-type',
+    'access-control-allow-origin': origin,
+    'access-control-allow-methods': 'POST, GET, OPTIONS',
+    'access-control-allow-headers': 'content-type, x-xj-key',
+    'vary': 'origin',
   };
+}
+
+// 写接口的一个口令。没配 APP_TOKEN 就不强制（先能跑），配了就必须带对
+function authOk(request, env) {
+  const need = String(env.APP_TOKEN || '').trim();
+  if (!need) return true;
+  return String(request.headers.get('x-xj-key') || '') === need;
+}
+function needAuth(request, env) {
+  if (authOk(request, env)) return null;
+  return json({ ok: false, error: '口令不对' }, 401, request);
 }
 function json(obj, status, request) {
   return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...cors(request) } });
@@ -127,6 +151,8 @@ async function readSeen(env) {
 
 async function sendMail(env, to, subject, text) {
   if (!to) return false;
+  const allow = String(env.MAIL_TO || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (allow.length && allow.indexOf(String(to).toLowerCase()) < 0) return false;
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: 'Bearer ' + RESEND_KEY, 'content-type': 'application/json' },
@@ -614,7 +640,7 @@ async function jobApi(request, env, url) {
 
   // 查结果（也要带口令，不然猜到 id 就能读桥回传的内容）
   if (request.method === 'GET' && q.get('id')) {
-    if (!jobTokenOk(env, q.get('token'))) return jsonC({ ok: false, error: 'token' }, 401);
+    if (!jobTokenOk(env, q.get('token')) && !authOk(request, env)) return jsonC({ ok: false, error: 'token' }, 401);
     const raw = await env.XJ_KV.get('jobres:' + q.get('id'));
     if (!raw) return jsonC({ ok: true, pending: true }, 200);
     let res = {};
@@ -624,6 +650,7 @@ async function jobApi(request, env, url) {
 
   // 看桥还活着没
   if (request.method === 'GET') {
+    if (!authOk(request, env) && !jobTokenOk(env, q.get('token'))) return jsonC({ ok: false, error: 'token' }, 401);
     const list = await readJobs(env);
     const last = list.reduce((a, x) => Math.max(a, x.claimedAt || 0), 0);
     return jsonC({ ok: true, pending: list.filter(x => x.state === 'pending').length, lastClaim: last || null }, 200);
@@ -632,7 +659,6 @@ async function jobApi(request, env, url) {
   if (request.method !== 'POST') return jsonC({ ok: false, error: 'method' }, 405);
   let body = {};
   try { body = await request.json(); } catch (e) { return jsonC({ ok: false, error: 'bad json' }, 400); }
-
   // 桥回写
   if (body.action === 'done') {
     if (!jobTokenOk(env, body.token)) return jsonC({ ok: false, error: 'token' }, 401);
@@ -643,8 +669,10 @@ async function jobApi(request, env, url) {
     return jsonC({ ok: true }, 200);
   }
 
-  // 页面下单：必须带口令，否则任何人都能往你手机上投命令
-  if (!jobTokenOk(env, body.token)) return jsonC({ ok: false, error: '需要桥口令（XJ_BRIDGE_TOKEN），在设置里填一次' }, 401);
+  // 页面下单：站点口令或桥口令，有一个就行（否则任何人都能往你手机上投命令）
+  if (!authOk(request, env) && !jobTokenOk(env, body.token)) {
+    return jsonC({ ok: false, error: '需要桥口令（XJ_BRIDGE_TOKEN），在设置里填一次' }, 401);
+  }
   if (!env.BRIDGE_TOKEN) return jsonC({ ok: false, error: 'Worker 还没设 BRIDGE_TOKEN，先去 wrangler secret put BRIDGE_TOKEN' }, 503);
   const payload = body.payload || body;
   if (!payload || (!payload.name && !payload.op)) return jsonC({ ok: false, error: 'payload 里要么有 name（插件），要么有 op（fs/shell）' }, 400);
