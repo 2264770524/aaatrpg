@@ -1232,6 +1232,23 @@ function freeTrim(sys) {
   return keep.join('\n\n');
 }
 
+/* 酒馆宏：{{setvar}}/{{getvar}} 是变量，{{random::a::b}} 是随机选，{{user}}/{{char}} 是称呼
+   不展开的话模型会看到一堆花括号，等于没写。 */
+function expandMacros(text, userName, charName) {
+  let t = String(text || '');
+  const vars = {};
+  t = t.replace(/\{\{setvar::([^:}]+)::([\s\S]*?)\}\}/g, (m, k, v) => { vars[String(k).trim()] = v; return ''; });
+  t = t.replace(/\{\{getvar::([^:}]+)\}\}/g, (m, k) => (String(k).trim() in vars ? vars[String(k).trim()] : ''));
+  t = t.replace(/\{\{random::([\s\S]*?)\}\}/g, (m, body) => {
+    const arr = String(body).split('::').filter(x => x.length);
+    return arr.length ? arr[Math.floor(Math.random() * arr.length)] : '';
+  });
+  t = t.replace(/\{\{user\}\}/gi, userName || '主人').replace(/\{\{char\}\}/gi, charName || '小机');
+  // 剩下的不认识的宏（{{trim}}、{{//注释}} 之类）直接抹掉，别让花括号漏给模型
+  t = t.replace(/\{\{[^{}]*\}\}/g, '');
+  return t.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /* 把预设按「深度」插进去：
    depth=0 → 贴到最后一段用户消息后面（永远不会被接口拒）
    depth=1~4 → 作为独立 system 段插到倒数第 N 条之前（酒馆的 depth prompt），末尾只补一句短提醒
@@ -2389,8 +2406,8 @@ async function replyAs(p, participants, opt) {
     let baseMsgs = null;
     let freeDepth = 0;
     if (free) {
-      const preset = String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT;
-      const prefill = String(settings.freePrefill || '').trim();
+      const preset = expandMacros(String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT, '主人', p.name || '小机');
+      const prefill = expandMacros(String(settings.freePrefill || '').trim(), '主人', p.name || '小机');
       freeDepth = Math.max(0, Math.min(4, Number(settings.freeDepth) || 0));
       baseMsgs = body.messages.slice();
       body.messages = injectFree(body.messages, preset, prefill, freeDepth);
