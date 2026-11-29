@@ -631,10 +631,15 @@ async function jobApi(request, env, url) {
   if (request.method === 'GET' && q.get('claim')) {
     if (!jobTokenOk(env, q.get('token'))) return jsonC({ ok: false, error: 'token' }, 401);
     const list = await readJobs(env);
+    const now = Date.now();
+    // 卡在 running 超过 90 秒的，当成桥中途挂了，重新派一次（最多 2 次）
+    const stuck = list.find(x => x.state === 'running' && x.claimedAt && now - x.claimedAt > 90000 && (x.tries || 0) < 2);
+    if (stuck) { stuck.tries = (stuck.tries || 0) + 1; stuck.claimedAt = now; await writeJobs(env, list); return jsonC({ ok: true, job: { id: stuck.id, payload: stuck.payload } }, 200); }
     const job = list.find(x => x.state === 'pending');
     if (!job) return jsonC({ ok: true, job: null }, 200);
     job.state = 'running';
-    job.claimedAt = Date.now();
+    job.claimedAt = now;
+    job.tries = (job.tries || 0) + 1;
     await writeJobs(env, list);
     return jsonC({ ok: true, job: { id: job.id, payload: job.payload } }, 200);
   }

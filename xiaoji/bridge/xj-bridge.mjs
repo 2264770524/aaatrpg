@@ -367,6 +367,8 @@ async function fsOp(a) {
 }
 
 /* ---------- A. 本地 HTTP ---------- */
+function stamp() { return new Date().toTimeString().slice(0, 8); }
+
 function jsonRes(res, code, obj) {
   const body = JSON.stringify(obj)
   res.writeHead(code, {
@@ -400,7 +402,7 @@ const server = http.createServer(async (req, res) => {
     try { a = JSON.parse(raw) } catch { return jsonRes(res, 400, { ok: false, error: '不是合法 JSON' }) }
     let out
     try { out = await fsOp(a) } catch (e) { out = { ok: false, error: String(e.message || e) } }
-    console.log('[fs]', a.action, a.path, out.ok ? 'ok' : 'fail')
+    console.log(stamp(), '[fs]', a.action, a.path, out.ok ? 'ok' : 'fail')
     return jsonRes(res, out.ok ? 200 : 422, out)
   }
   if (req.method === 'POST' && req.url.startsWith('/shell')) {
@@ -417,7 +419,7 @@ const server = http.createServer(async (req, res) => {
     let spec
     try { spec = JSON.parse(raw) } catch { return jsonRes(res, 400, { ok: false, error: '不是合法 JSON' }) }
     const out = await build(spec)
-    console.log('[build]', spec?.name, out.ok ? 'ok' : 'fail')
+    console.log(stamp(), '[build]', spec?.name, out.ok ? 'ok' : 'fail')
     return jsonRes(res, out.ok ? 200 : 422, out)
   }
   return jsonRes(res, 404, { ok: false, error: '没有这个接口' })
@@ -447,7 +449,7 @@ if (WORKER) {
         body: JSON.stringify({ action: 'done', token: TOKEN, id: id, result: out })
       })
       if (!rr.ok) console.log('[job] 回写失败', rr.status, (await rr.text()).slice(0, 120))
-      console.log('[job]', id, out.ok ? 'ok' : 'fail')
+      console.log(stamp(), '[job]', id, out.ok ? 'ok' : ('fail ' + (out.error || '')))
     } catch (e) { /* 离线就下一轮再说 */ }
   }
   setInterval(claim, 4000)

@@ -774,7 +774,7 @@
       var r = await api('/api/job?id=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(tok));
       if (r.done) return r.result || {};
     }
-    throw new Error('桥 120 秒没回话：手机上的 xj-bridge 没在跑，或 BRIDGE_TOKEN 两边不一致。如果只是想给我一个文件，改用 send_file（在聊天里发，不需要桥）');
+    throw new Error('桥暂时没响应（任务已排队，桥恢复后会自动补做，过一会儿再看结果）。如果只是想给我一个文件，用 send_file，它不需要桥');
   }
 
   register({
