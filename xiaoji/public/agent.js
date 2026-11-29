@@ -99,6 +99,11 @@
     var toolsObj = T();
     if (!toolsObj) throw new Error('agent-tools.js 没加载，工具表是空的');
     var list = toolsObj.defs({ enabledOnly: true, maxTier: ctx.readOnly ? 0 : 3 });
+    // 按这一句挑过的工具才发，没挑到的不给模型看，省 token
+    if (Array.isArray(ctx.only) && ctx.only.length) {
+      var allow = ctx.only;
+      list = list.filter(function (d) { return allow.indexOf(d.function.name) >= 0; });
+    }
     var maxSteps = Math.max(1, Math.min(10, Number(ctx.maxSteps) || 4));
     var base = String(ctx.base || '').replace(/\/$/, '');
     var roleplay = ctx.roleplay === true;

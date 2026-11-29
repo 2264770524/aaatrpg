@@ -1199,7 +1199,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-13';
+const XJ_BUILD = '2026-11-30-14';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1608,17 +1608,126 @@ const TOOL_NAMES = {
   add_diet: '记饮食', search_memory: '查记忆', get_weather: '查天气', send_mail: '发邮件'
 };
 
+/* 气泡上方那行提示：工具名要短，读起来才不像机器 */
+const TOOL_SHORT = {
+  query_ledger: '查账', add_ledger: '记账', fix_ledger: '改账', del_ledger: '删账',
+  query_diet: '查饮食', add_diet: '记饮食', fix_diet: '改饮食', del_diet: '删饮食',
+  search_memory: '翻记忆', remember: '记事', fix_memory: '改记忆', forget_memory: '忘掉',
+  get_context: '看现场', get_weather: '查天气', set_mood: '缓心情', device_info: '看设备',
+  list_books: '看书架', read_book: '翻书', todo_add: '记待办', todo_list: '看待办', todo_done: '勾待办',
+  web_search: '搜网页', read_url: '读网页', http_request: '发请求',
+  send_mail: '写邮件', schedule_reminder: '定提醒', list_reminders: '看提醒',
+  notify: '发通知', speak: '开口', clipboard: '看剪贴板', get_location: '定位',
+  open_url: '开网页', share: '分享', export_data: '导出', code_exec: '跑代码',
+  build_plugin: '装插件', phone_files: '动文件', bridge_status: '看桥', send_file: '发文件',
+  get_location_: '定位'
+};
+
 function toolName(n) {
+  if (TOOL_SHORT[n]) return TOOL_SHORT[n];
   try {
     const t = window.XJTools && window.XJTools.get && window.XJTools.get(n);
-    if (t && t.label) return t.label;
+    if (t && t.label && t.label.length <= 6) return t.label;
   } catch (e) {}
-  return TOOL_NAMES[n] || n || '办事';
+  return TOOL_NAMES[n] || '办事';
+}
+
+/* 按这一句挑工具：平时只发 5~8 个，省 token 也少干扰 */
+const TOOL_HINTS = [
+  [/记账|记一笔|记一下|花了|多少钱|账本|预算|账单/, ['add_ledger', 'query_ledger', 'fix_ledger', 'del_ledger']],
+  [/吃|喝|午饭|晚饭|早饭|加餐|奶茶/, ['add_diet', 'query_diet']],
+  [/提醒|闹钟|叫我|几点|别忘了/, ['schedule_reminder', 'list_reminders']],
+  [/天气|下雨|带伞|穿什么|冷|热/, ['get_weather', 'get_context']],
+  [/记得|记住|以前|提过|喜欢|我说过/, ['search_memory', 'remember']],
+  [/待办|todo/i, ['todo_add', 'todo_list', 'todo_done']],
+  [/书|章节|读到哪/, ['list_books', 'read_book']],
+  [/搜|查一下|新闻|价格|最新|网上/, ['web_search', 'read_url']],
+  [/插件|装个|安装|做个小工具/, ['build_plugin', 'bridge_status']],
+  [/文件|下载目录|存到|导出成/, ['phone_files', 'send_file']],
+  [/命令|跑一下|执行|终端/, ['run_shell']]
+];
+const TOOL_CORE = ['get_context', 'get_weather', 'search_memory', 'add_ledger', 'query_ledger'];
+function pickTools(text) {
+  const t = String(text || '');
+  const hit = [];
+  TOOL_HINTS.forEach(function (pair) {
+    if (pair[0].test(t)) pair[1].forEach(function (n) { if (hit.indexOf(n) < 0) hit.push(n); });
+  });
+  if (!hit.length) return TOOL_CORE.slice();
+  ['get_context'].forEach(function (n) { if (hit.indexOf(n) < 0 && hit.length < 8) hit.push(n); });
+  return hit.slice(0, 8);
+}
+
+/* 流式：边收边画 */
+async function streamChat(body, onDelta) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 120000);
+  try {
+    const resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
+      body: JSON.stringify(Object.assign({}, body, { stream: true })),
+      signal: ac.signal
+    });
+    if (!resp.ok) {
+      const t = await resp.text();
+      const e = new Error('HTTP ' + resp.status + '：' + String(t).slice(0, 120));
+      e.status = resp.status;
+      throw e;
+    }
+    if (!resp.body || !resp.body.getReader) throw new Error('NO_STREAM');
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '', out = '';
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      buf += dec.decode(r.value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k).trim();
+        buf = buf.slice(k + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const j = JSON.parse(payload);
+          const d = j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message);
+          const piece = (d && d.content) || '';
+          if (piece) { out += piece; try { onDelta(out); } catch (e) {} }
+        } catch (e) {}
+      }
+    }
+    return out;
+  } finally { clearTimeout(timer); }
+}
+
+let streamEl = null;
+function beginStreamBubble(name, avatar) {
+  hideTyping();
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ai';
+  wrap.innerHTML = '<div class="avatar">' + avatarHTML(avatar) + '</div>'
+    + '<div class="msg-body"><div class="who">' + escapeHtml(name) + '</div><div class="bubble"></div></div>';
+  $('msg-list').appendChild(wrap);
+  streamEl = { wrap: wrap, bubble: wrap.querySelector('.bubble') };
+  scrollToBottom();
+  return streamEl;
+}
+function updateStreamBubble(text) {
+  if (!streamEl) return;
+  streamEl.bubble.innerHTML = renderRichText(text);
+  scrollToBottom();
+}
+function endStreamBubble() {
+  if (streamEl && streamEl.wrap && streamEl.wrap.parentNode) streamEl.wrap.parentNode.removeChild(streamEl.wrap);
+  streamEl = null;
 }
 
 function agentStepLabel(st) {
-  if (st && st.phase === 'done') return '正在说话…';
-  return '正在' + toolName(st && st.tool) + '…';
+  if (!st || !st.tool) return '正在想…';
+  if (st.phase === 'done') return '正在回话…';
+  return '正在' + toolName(st.tool) + '…';
 }
 
 /* 新工具没写简述时，把第一个字符串参数当摘要露出来 */
@@ -2389,7 +2498,7 @@ function snapLater() {
 }
 async function replyAs(p, participants, opt) {
   const searchQuery = opt && opt.searchQuery ? String(opt.searchQuery).slice(0, 80) : '';
-  showTyping(p.name, p.avatar, searchQuery ? '正在联网查…' : undefined);
+  showTyping(p.name, p.avatar, searchQuery ? '正在联网查…' : '正在想…');
   try {
     let sys = buildSysPrompt(p, participants);
     if (searchQuery) {
@@ -2424,6 +2533,13 @@ async function replyAs(p, participants, opt) {
           sys: String(body.messages[0] && body.messages[0].content || ''),
           history: body.messages.slice(1),
           maxSteps: Number(settings.agentSteps) || 4,
+          only: pickTools((function () {
+            for (let i = body.messages.length - 1; i >= 0; i--) {
+              const m = body.messages[i];
+              if (m.role === 'user') return typeof m.content === 'string' ? m.content : '';
+            }
+            return '';
+          })()),
           base: settings.base, key: settings.key, model: settings.model, temp: settings.temp,
           signal: ac2.signal,
           onStep: (st) => { try { showTyping(p.name, p.avatar, agentStepLabel(st)); } catch (e) {} }
@@ -2437,22 +2553,38 @@ async function replyAs(p, participants, opt) {
     if (searchQuery) {
       body.tools = [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }];
     }
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 90000);
-    let resp;
-    try {
-      resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
-        body: JSON.stringify(body),
-        signal: ac.signal
-      });
-    } finally { clearTimeout(timer); }
-    if (!resp.ok) throw new Error('HTTP ' + resp.status + '：' + (await resp.text()).slice(0, 120));
-    const data = await resp.json();
-    // 联网请求出错时 HTTP 仍是 200，错误放在响应体里，这里必须显式检查
-    if (data && data.error) throw new Error(data.error.message || '联网搜索失败');
-    raw = data.choices?.[0]?.message?.content || '';
+    // 先试流式：第一个字能立刻出现，长回复不用干等
+    let done = false;
+    if (!searchQuery) {
+      try {
+        beginStreamBubble(p.name, p.avatar);
+        const got = await streamChat(body, updateStreamBubble);
+        endStreamBubble(); done = true;
+        raw = String(got || '').trim();
+        if (!raw) { done = false; }
+      } catch (e) {
+        endStreamBubble();
+        if (e && e.status && e.status >= 400 && e.status < 500 && e.status !== 429) throw e;
+        done = false;
+      }
+    }
+    if (!done) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 90000);
+      let resp;
+      try {
+        resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
+          body: JSON.stringify(body),
+          signal: ac.signal
+        });
+      } finally { clearTimeout(timer); }
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + '：' + (await resp.text()).slice(0, 120));
+      const data = await resp.json();
+      if (data && data.error) throw new Error(data.error.message || '联网搜索失败');
+      raw = data.choices?.[0]?.message?.content || '';
+    }
     }
     // 模型主动记账：[[LEDGER:金额|分类|备注]]
     const ledgerReqs = [];
