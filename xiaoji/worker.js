@@ -55,6 +55,7 @@ export default {
     if (url.pathname === '/api/agent') return agentApi(request, env);
     if (url.pathname === '/api/tools') return toolsApi(request);
     if (url.pathname === '/api/job') return jobApi(request, env, url);
+    if (url.pathname === '/api/backup') return backupApi(request, env);
     const res = await env.ASSETS.fetch(request);
     const ct = res.headers.get('content-type') || '';
     if (ct.indexOf('text/html') >= 0) {
@@ -682,4 +683,29 @@ async function jobApi(request, env, url) {
   list.push({ id, kind: body.kind || 'plugin', payload, state: 'pending', at: Date.now() });
   await writeJobs(env, list);
   return jsonC({ ok: true, id }, 200);
+}
+
+
+/* ================= 云端备份 ================= */
+async function backupApi(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  if (!env.APP_TOKEN) return json({ ok: false, error: 'Worker 还没设 APP_TOKEN，先把口令配上再来' }, 503, request);
+  if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
+  if (request.method === 'GET') {
+    const raw = await env.XJ_KV.get('backup');
+    if (!raw) return json({ ok: false, error: '云端还没有备份' }, 404, request);
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) {}
+    return json({ ok: true, at: data && data.at, data }, 200, request);
+  }
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  let body = '';
+  try { body = await request.text(); } catch (e) {}
+  if (!body || body.length > 400 * 1024) return json({ ok: false, error: '备份太大（>400KB）' }, 413, request);
+  let obj = null;
+  try { obj = JSON.parse(body); } catch (e) { return json({ ok: false, error: '不是合法 JSON' }, 400, request); }
+  if (!obj || typeof obj !== 'object') return json({ ok: false, error: '格式不对' }, 400, request);
+  await env.XJ_KV.put('backup', body);
+  await env.XJ_KV.put('backup_at', String(Date.now()));
+  return json({ ok: true, bytes: body.length }, 200, request);
 }
