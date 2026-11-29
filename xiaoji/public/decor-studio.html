@@ -32,6 +32,10 @@
   .item .acts button { flex:1; padding:6px 0; font-size:12px; }
   .ok { color:#1f9d55; } .no { color:#e03131; }
   .empty { font-size:12.5px; color:var(--sub); padding:14px 0; }
+  #pv-wrap { background:#faf7ef; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  #pv { width:100%; display:block; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chips button { font-size:11.5px; padding:4px 9px; border-radius:999px; border:1px solid var(--line); background:#fff; }
   .item .setrow { display:flex; flex-wrap:wrap; gap:2px; margin-top:6px; }
   .item .setrow span { width:18px; height:18px; border-radius:4px; background:#f0f2f5; display:flex; align-items:center; justify-content:center; }
   .item .setrow svg { width:14px; height:14px; }
@@ -69,6 +73,12 @@
 
 <div id="err" style="display:none;margin:0 0 12px;padding:10px 12px;border-radius:10px;
   background:#fff1f0;border:1px solid #ffccc7;color:#a8071a;font-size:12.5px;line-height:1.6"></div>
+
+<div class="sec" style="display:flex;align-items:center;gap:8px">房间预览
+  <button class="ghost" id="pv-clear" style="margin-left:auto;font-size:11.5px;padding:3px 9px;border-radius:999px">清空</button></div>
+<div id="pv-wrap"><svg id="pv" viewBox="0 0 400 520" preserveAspectRatio="xMidYMid meet"></svg></div>
+<div class="chips" id="pv-chips"></div>
+<p class="sub" style="margin-top:8px">虚线框是这件会落的位置。点任意一件的「放进房间」看比例和配色，同一个位置后放的会盖掉前一件。</p>
 
 <div class="sec">模板（生成时会参照这几件）</div>
 <div class="grid" id="tpl"></div>
@@ -116,9 +126,9 @@ function card(it, live) {
     + '<div class="nm">' + it.name + rar + '</div>'
     + (it.note ? '<div class="note">' + it.note + '</div>' : '')
     + '<div class="meta">' + it.slot + ' · ' + it.price + ' 贝' + (it.batch ? ' · ' + it.batch : '') + '</div>';
+  const acts = document.createElement('div');
+  acts.className = 'acts';
   if (live) {
-    const acts = document.createElement('div');
-    acts.className = 'acts';
     const a = document.createElement('button');
     a.textContent = '上架';
     a.onclick = () => decide(it.id, 'approve', d);
@@ -133,10 +143,93 @@ function card(it, live) {
     v.textContent = '变体';
     v.onclick = () => makeVariant(it.id, v);
     acts.appendChild(a); acts.appendChild(b); acts.appendChild(v);
-    d.appendChild(acts);
   }
+  const pv = document.createElement('button');
+  pv.className = 'ghost';
+  pv.textContent = '放进房间';
+  pv.onclick = () => pvPut(it);
+  acts.appendChild(pv);
+  d.appendChild(acts);
   return d;
 }
+
+/* ===== 房间预览：按主站房间的坐标系（400×520，墙高 176）把家具放进槽位 ===== */
+const PV_SLOT = {
+  rug:    { x: 88,  y: 296, w: 210, h: 116 },
+  floor:  { x: 296, y: 320, w: 100, h: 100 },
+  desk:   { x: 170, y: 300, w: 104, h: 66 },
+  wall:   { x: 126, y: 42,  w: 90,  h: 90 },
+  window: { x: 28,  y: 30,  w: 78,  h: 74 },
+  shelf:  { x: 292, y: 108, w: 96,  h: 204 }
+};
+const pvItems = new Map();
+
+function pvVb(svg) {
+  const m = /viewBox=["']([^"']+)["']/i.exec(String(svg || ''));
+  const n = m ? m[1].trim().split(/[\s,]+/).map(Number) : [0, 0, 100, 100];
+  return { x: n[0] || 0, y: n[1] || 0, w: n[2] > 0 ? n[2] : 100, h: n[3] > 0 ? n[3] : 100 };
+}
+/* 内层 <svg> 换成 <g>，否则会另开 viewport，缩放全乱 */
+function pvGroup(svg) {
+  return String(svg || '').replace(/<\?xml[^>]*>/i, '').trim()
+    .replace(/^<svg\b[^>]*>/i, '<g>').replace(/<\/svg>\s*$/i, '</g>');
+}
+function pvRoomShell() {
+  let s = '<rect x="0" y="0" width="400" height="176" fill="#f6efdf"/>';
+  for (let x = 0; x < 400; x += 26) s += '<line x1="' + x + '" y1="0" x2="' + x + '" y2="176" stroke="#efe5d2" stroke-width="2" opacity=".75"/>';
+  s += '<rect x="0" y="150" width="400" height="26" fill="#e7dcc4"/>';
+  s += '<line x1="0" y1="150" x2="400" y2="150" stroke="#d8c8a9" stroke-width="2"/>';
+  s += '<rect x="0" y="176" width="400" height="344" fill="#eddcc0"/>';
+  for (let i = 1; i <= 9; i++) {
+    const t = i / 9, yy = 176 + 344 * Math.pow(t, 1.7);
+    s += '<line x1="0" y1="' + yy.toFixed(1) + '" x2="400" y2="' + yy.toFixed(1) + '" stroke="#cfa97e" stroke-width="'
+      + (1 + t * 1.3).toFixed(2) + '" opacity="' + (.5 + t * .35).toFixed(2) + '"/>';
+  }
+  s += '<rect x="24" y="26" width="86" height="82" rx="7" fill="#e8cda6" stroke="#3a3530" stroke-width="2.6"/>';
+  s += '<rect x="30" y="32" width="74" height="70" rx="4" fill="#cfe9f2"/>';
+  s += '<line x1="67" y1="32" x2="67" y2="102" stroke="#3a3530" stroke-width="2.2"/>';
+  s += '<line x1="30" y1="67" x2="104" y2="67" stroke="#3a3530" stroke-width="2.2"/>';
+  s += '<rect x="200" y="56" width="52" height="120" rx="4" fill="#e6d7bd" stroke="#3a3530" stroke-width="2.6"/>';
+  s += '<rect x="205" y="61" width="42" height="115" rx="2" fill="#c9a06a" stroke="#3a3530" stroke-width="2"/>';
+  s += '<circle cx="168" cy="52" r="15" fill="#fffaf0" stroke="#3a3530" stroke-width="2.2"/>';
+  s += '<line x1="168" y1="52" x2="168" y2="43" stroke="#3a3530" stroke-width="2"/>';
+  s += '<line x1="168" y1="52" x2="174" y2="55" stroke="#3a3530" stroke-width="2"/>';
+  Object.keys(PV_SLOT).forEach(k => {
+    const b = PV_SLOT[k];
+    s += '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="5" fill="none" stroke="#d8c8a9" stroke-width="1.6" stroke-dasharray="6 5"/>';
+  });
+  return s;
+}
+function renderPv() {
+  const svg = $('pv');
+  if (!svg) return;
+  let s = pvRoomShell();
+  pvItems.forEach(it => {
+    const box = PV_SLOT[it.slot] || PV_SLOT.floor;
+    const vb = pvVb(it.svg);
+    const k = Math.min(box.w / vb.w, box.h / vb.h);
+    const dx = box.x + (box.w - vb.w * k) / 2 - vb.x * k;
+    const dy = box.y + (box.h - vb.h * k) - vb.y * k;
+    s += '<g transform="translate(' + dx.toFixed(1) + ',' + dy.toFixed(1) + ') scale(' + k.toFixed(4) + ')">' + pvGroup(it.svg) + '</g>';
+  });
+  svg.innerHTML = s;
+  const chips = $('pv-chips');
+  chips.innerHTML = '';
+  if (!pvItems.size) { chips.innerHTML = '<span style="font-size:11.5px;color:#8a9099">还没放东西</span>'; return; }
+  pvItems.forEach((it, slot) => {
+    const b = document.createElement('button');
+    b.textContent = (it.name || '?') + ' · ' + slot + ' ✕';
+    b.onclick = () => { pvItems.delete(slot); renderPv(); };
+    chips.appendChild(b);
+  });
+}
+function pvPut(it) {
+  if (!it || !it.svg) return;
+  pvItems.set(it.slot || 'floor', it);
+  renderPv();
+}
+$('pv-clear').onclick = () => { pvItems.clear(); renderPv(); };
+renderPv();
 /* 套装：同 setId 的一组，展示整套价与折扣，可一键把整套待审的上架 */
 function setCard(s, pendIds) {
   const d = document.createElement('div');

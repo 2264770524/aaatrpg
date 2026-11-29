@@ -9,6 +9,7 @@ export default {
     ctx.waitUntil(checkPresence(env));
     ctx.waitUntil(morningBrief(env));
     ctx.waitUntil(nightDiary(env));
+    ctx.waitUntil(decoDaily(env));
   },
   async fetch(request, env, ctx) {
     pickKey(env);
@@ -751,7 +752,13 @@ const DECO_TEMPLATES = [
   { name: '窗边盆栽', slot: 'floor', price: 90,
     svg: '<svg viewBox="0 0 100 100"><path d="M36 62 H64 L60 88 H40 Z" fill="#c96f4a"/><path d="M50 62 C50 46 38 40 32 30 C46 34 50 44 50 54" fill="#6fae5a"/><path d="M50 62 C50 46 62 38 70 30 C56 32 50 44 50 54" fill="#82c56b"/><circle cx="50" cy="30" r="4" fill="#a8d98e"/></svg>' },
   { name: '小书架', slot: 'shelf', price: 200,
-    svg: '<svg viewBox="0 0 100 100"><rect x="18" y="30" width="64" height="52" rx="4" fill="#b98b5e"/><rect x="18" y="52" width="64" height="4" fill="#8d6744"/><rect x="24" y="36" width="8" height="14" fill="#7aa6c2"/><rect x="34" y="34" width="7" height="16" fill="#d08a6a"/><rect x="43" y="38" width="9" height="12" fill="#9bb87a"/><rect x="24" y="58" width="9" height="18" fill="#c7a06a"/><rect x="35" y="60" width="7" height="16" fill="#8aa2c4"/></svg>' }
+    svg: '<svg viewBox="0 0 100 100"><rect x="18" y="30" width="64" height="52" rx="4" fill="#b98b5e"/><rect x="18" y="52" width="64" height="4" fill="#8d6744"/><rect x="24" y="36" width="8" height="14" fill="#7aa6c2"/><rect x="34" y="34" width="7" height="16" fill="#d08a6a"/><rect x="43" y="38" width="9" height="12" fill="#9bb87a"/><rect x="24" y="58" width="9" height="18" fill="#c7a06a"/><rect x="35" y="60" width="7" height="16" fill="#8aa2c4"/></svg>' },
+  { name: '圆纹地毯', slot: 'rug', price: 80,
+    svg: '<svg viewBox="0 0 100 100"><ellipse cx="50" cy="62" rx="42" ry="22" fill="#d9b48f"/><ellipse cx="50" cy="62" rx="30" ry="15" fill="#c89a72"/><ellipse cx="50" cy="62" rx="17" ry="8" fill="#e8cfb2"/><circle cx="50" cy="62" r="3" fill="#b07f57"/></svg>' },
+  { name: '霓虹灯牌', slot: 'wall', price: 260,
+    svg: '<svg viewBox="0 0 100 100"><rect x="16" y="20" width="68" height="52" rx="8" fill="#141a2e"/><rect x="22" y="26" width="56" height="40" rx="5" fill="#1d2542"/><rect x="28" y="40" width="34" height="4" rx="2" fill="#4de2ff"/><rect x="28" y="50" width="22" height="4" rx="2" fill="#ff5fd2"/><circle cx="70" cy="42" r="4" fill="#4de2ff"/></svg>' },
+  { name: '小桌椅', slot: 'floor', price: 320,
+    svg: '<svg viewBox="0 0 100 100"><rect x="30" y="42" width="40" height="6" rx="2" fill="#a97c52"/><rect x="34" y="48" width="4" height="24" fill="#8d6744"/><rect x="62" y="48" width="4" height="24" fill="#8d6744"/><rect x="12" y="56" width="16" height="4" rx="2" fill="#b98b5e"/><rect x="14" y="60" width="3" height="14" fill="#8d6744"/><rect x="72" y="56" width="16" height="4" rx="2" fill="#b98b5e"/><rect x="83" y="60" width="3" height="14" fill="#8d6744"/></svg>' }
 ];
 
 /* 构图骨架：每批抽一个，并记住最近用过的不重样。治「造型都一样」比堆提示词更直接 */
@@ -1287,4 +1294,34 @@ async function mailApi(request, env, url) {
   list.push(msg);
   await env.XJ_KV.put('mail', JSON.stringify(list.slice(-200)));
   return json({ ok: true, msg }, 200, request);
+}
+
+
+/* ================= 每日自动上新 =================
+   cron 每分钟跑；北京时间 9 点后第一次触发时生成一批（每天一次），推一条通知。
+   DECO_AUTO_SHOP=1 时直接上架，否则进待审核。
+*/
+async function decoDaily(env) {
+  try {
+    const bj = new Date(Date.now() + 8 * 3600 * 1000);
+    if (bj.getUTCHours() !== 9) return;
+    const day = bj.toISOString().slice(0, 10);
+    if (await env.XJ_KV.get('deco:day') === day) return;
+    const cfg = await readCfg(env);
+    if (!cfg.base || !cfg.key || !cfg.model) return;
+    const keys = Object.keys(DECO_STYLES);
+    const style = keys[Math.floor(Math.random() * keys.length)];
+    const themes = ['窗边', '夜灯', '书桌一角', '角落的安静', '雨天'];
+    const theme = themes[Math.floor(Math.random() * themes.length)];
+    const r = await decoGenerate(env, 3, style, theme);
+    await env.XJ_KV.put('deco:day', day);
+    if (!r.passed || !r.passed.length) return;
+    if (env.DECO_AUTO_SHOP === '1') {
+      const list = await readDeco(env);
+      list.forEach(x => { if (r.passed.some(p => p.id === x.id)) x.state = 'shop'; });
+      await writeDeco(env, list);
+    }
+    const names = r.passed.map(x => x.name).slice(0, 3).join('、');
+    await notifyPush(env, '今天上新了', DECO_STYLES[style].zh + '·' + theme + '：' + names + (env.DECO_AUTO_SHOP === '1' ? '（已上架）' : '（待审核）'));
+  } catch (e) { /* 没配模型就安静跳过 */ }
 }
