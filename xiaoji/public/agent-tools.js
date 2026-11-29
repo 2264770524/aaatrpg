@@ -774,7 +774,7 @@
       var r = await api('/api/job?id=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(tok));
       if (r.done) return r.result || {};
     }
-    throw new Error('桥 120 秒没回话：看看手机上 xj-bridge 有没有在跑，BRIDGE_TOKEN 两边是否一致');
+    throw new Error('桥 120 秒没回话：手机上的 xj-bridge 没在跑，或 BRIDGE_TOKEN 两边不一致。如果只是想给我一个文件，改用 send_file（在聊天里发，不需要桥）');
   }
 
   register({
@@ -833,7 +833,7 @@
 
   register({
     name: 'send_file', group: '干活', tier: 1, label: '发文件',
-    desc: '在聊天里给主人发一个文件（文本内容，最大 300KB）。适合交付代码、清单、导出的数据、整理好的笔记。主人会看到一张可点击下载的卡片。',
+    desc: '在聊天里给主人发一个文件（文本内容，最大 300KB），主人看到一张可点击下载的卡片。交付代码、清单、导出数据、整理好的笔记都用这个。它不需要手机上的施工桥，随时可用——"发文件给我"就是这个，不是 phone_files。',
     parameters: P({
       name: { type: 'string', description: '文件名，带后缀，例如 菜单.md / config.json' },
       content: { type: 'string', description: '文件内容（纯文本）' },
@@ -851,7 +851,7 @@
 
   register({
     name: 'phone_files', group: '干活', tier: 3, label: '改手机文件',
-    desc: '直接读写手机上的文件。只能在授权目录里动（默认：下载/DSH-Go、Documents、工作区）。删除是移到回收站，覆盖前自动备份。用户让你存一份东西、改个文件、找找手机里有什么、整理下载目录时用。',
+    desc: '直接读写手机存储里的文件（真正落到 /sdcard），需要手机上的施工桥在跑。只能在授权目录里动，删除进回收站。仅当用户明确说"存到手机/下载目录/整理文件/读某个文件"时用；只是要"发个文件给我看"，用 send_file，不需要桥。',
     parameters: P({
       action: S_('动作', ['list', 'read', 'write', 'append', 'mkdir', 'move', 'delete', 'search']),
       path: { type: 'string', description: '绝对路径' },
