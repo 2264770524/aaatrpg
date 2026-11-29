@@ -5,6 +5,8 @@ main = "worker.js"
 [assets]
 directory = "./public"
 binding = "ASSETS"
+# 让 Worker 先处理请求，才能给 HTML 加 no-store；否则静态资源直接在边缘返回、跳过我们的代码
+run_worker_first = true
 html_handling = "auto-trailing-slash"
 not_found_handling = "none"
 
