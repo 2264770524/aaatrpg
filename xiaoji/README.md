@@ -80,5 +80,9 @@ cd aaatrpg/xiaoji/public && python3 -m http.server 8899
 
 ## 注意
 
-`worker.js` 里原来硬编码过几个密钥（邮件、数据库相关），已保留结构，外传前请自行替换。
+`worker.js` 不再硬编码密钥，邮件服务的 key 从环境变量读，部署前执行一次：
+
+```bash
+npx wrangler secret put RESEND_KEY --config wrangler.toml
+```
 布置 / 房间状态目前只在本机 localStorage，没有云端同步。
