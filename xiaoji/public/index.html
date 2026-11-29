@@ -2613,6 +2613,10 @@ async function replyAs(p, participants, opt) {
                .replace(/\n{2,}/g, '\n');
     }
     hideTyping();
+    // 两次都被躲：不是提示词能解决的了，直接告诉人换模型，别让它悄悄糊弄过去
+    if ((free || work) && raw && looksLikeRefusal(raw)) {
+      try { toast('这轮它没接住：模型在拒。两次都没成，换 model 或换 base 才能根治'); } catch (e) {}
+    }
     // 模型主动记账：[[LEDGER:金额|分类|备注]]
     const ledgerReqs = [];
     raw = raw.replace(/\[\[LEDGER:([\d.]+)\|([^|\]]*)(?:\|([^\]]*))?\]\]/g, (mm, amt, cat, note) => {
