@@ -74,6 +74,15 @@ xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开�
 - 老数据没有 setId：按 `batch` 名兜底成组（`legacy:` 前缀），不用改 KV。**一套至少 2 件上架才显示。**
 - 工作台「套装」区可一键「整套上架」，走 `decide {ids:[...]}`。
 
+## 5.8 上新 → 房间（index.html）
+
+- 布置面板（🛠）第三个 tab「上新」：拉 `GET /api/deco?action=list` 的 `shop`，卡片直接内联 SVG + 名字 + 稀有度 + `xx 贝 · 买下`；已拥有显示「换上 / 正在用 · 收起来」。
+- 拥有记录跟商城共用 `settings.ownedDeco`（`ownDeco()`），别另存一份，否则商城说"已有"、布置说"没买"。
+- 装备状态在 localStorage `xj_deco_equip = {slot: id}`（本地偏好，不上云）。
+- 房间里有两层容器 `#slot-deco-back`（地毯/书架/墙面/地面/窗台，在小机和桌子之下）和 `#slot-deco-front`（桌面摆件，压在桌子上）。位置表 `DECO_POS` 与工作台 `PV_SLOT` 同一套坐标。
+- 放进房间同样要把内层 `<svg>` 换成 `<g>` 再 translate+scale（`DecoShop.place`）。
+- 首屏 1.5s 后预热一次货架（`DecoShop.lib().then(paint)`），不然刷新后房间里的摆件要等打开面板才出现。
+
 ## 6. 渲染注意（踩过的坑）
 
 - 工作台**不要用 `<img src="data:image/svg+xml,...">`**：模板缺 `xmlns` 会破图、且 SW 会缓存旧页面。现在是**内联 SVG**（`<div class="thumb">` 直接塞 `<svg>`），最稳。

@@ -4,7 +4,7 @@
    - 静态资源（js/css/图标/语音）：缓存优先，后台更新
    - /api/ 一律不走缓存
 */
-const VERSION = 'xj-v4';
+const VERSION = 'xj-v5';
 const SHELL = [
   '/', '/index.html', '/agent-tools.js', '/agent.js', '/agent-panel.js',
   '/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'
