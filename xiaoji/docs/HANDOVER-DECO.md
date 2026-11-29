@@ -1,0 +1,100 @@
+# 交接 · 家具上新（2026-11-30）
+
+> 给下一个会话：上下文快满了，这一份是当前状态和工作重点。**先读 `COLLAB.md` 和 `HANDOVER.md`，再读这份。**
+
+## 0. 一句话
+
+小机（Cloudflare Worker 单页站）里有个「家具上新」：模型生成 SVG 家具 → 校验 → 人工审核 → 上架到房间商城。现在的工作重点是**让生成的东西更好看、更多样、更能成套**。
+
+## 1. 坐标
+
+| 项 | 值 |
+|---|---|
+| 站点 | https://xiaoji.bjin3449.workers.dev |
+| 仓库 | `2264770524/aaatrpg`，推送用 deploy token（在旧 `小机-交接说明.md` 里，**建议轮换**） |
+| 本地工作区 | `/tmp/aaatrpg`（改这里、推这里） |
+| 部署副本 | `/root/workspace/xiaoji-deploy`（从 `/tmp/aaatrpg` 复制后 `wrangler deploy`） |
+| 当前版本 | `XJ_BUILD = 2026-11-30-27`（在 `public/index.html` 顶部，每次改前端必须 bump） |
+| 部署 | `CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=ac852226d4cceac957ab618d92075572 CI=1 npx wrangler@4 deploy --config wrangler.toml` |
+
+部署后**必须核对**：`curl -s https://xiaoji.bjin3449.workers.dev/index.html | grep -o "XJ_BUILD = '[^']*'"` 或直接看设置页「页面版本」。注意：`wrangler.toml` 已设 `run_worker_first = true` + HTML `no-store`，否则会看到边缘缓存的旧页面。
+
+## 2. 相关文件
+
+```
+xiaoji/worker.js                    # 生成/校验/去重/变体/存储 全在这
+xiaoji/public/decor-studio.html     # 工作台：选风格/主题/数量 → 生成 → 预览 → 上架/变体/丢弃
+xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开工作台
+```
+
+## 3. 数据结构（KV 键 `deco`，数组，最多 60 条）
+
+```js
+{
+  id: 'deco-xxxx-0',        // 或 -v0（变体）
+  name: '星辉烛台',          // ≤12 字
+  slot: 'floor|wall|desk|rug|window|shelf',
+  price: 120,                // 30~600 贝
+  note: '晚上点着刚好',       // 小机的推荐语 ≤30 字
+  style: '魔法',             // 中文风格名
+  batch: '魔法·星夜',        // 风格·主题
+  rarity: 'common|rare|legend',  // 按价格自动分：<120 / 120~299 / ≥300
+  variantOf: 'deco-xxx',     // 仅变体有
+  svg: '<svg viewBox="0 0 100 100" xmlns=…>…</svg>',
+  state: 'pending|shop|rejected',
+  createdAt: ISO
+}
+```
+
+## 4. 接口（`/api/deco`）
+
+| 调用 | 作用 |
+|---|---|
+| `GET ?action=list` | 返回 `{templates, pending, shop}` |
+| `POST ?action=generate` | body `{count≤6, style, theme}` → 生成一批 |
+| `POST ?action=variant` | body `{id, count≤4}` → 基于某件出变体 |
+| `POST ?action=decide` | body `{id, decision:'approve'|'reject'}` |
+
+除 `list` 外都要 `x-xj-key`（= Worker 的 `APP_TOKEN`；页面上填在设置「站点口令」）。
+
+## 5. 质量闸（这是重点）
+
+1. **`decoSanitize(svg)`**：必须是 `<svg>`、有合法 `viewBox`、无 `script`/事件属性/外链/文字、图元 1~200、体积 ≤20KB；通过时**自动补 `xmlns`**（`<img>` 或独立渲染都要它）。
+2. **`decoSig(svg)`**：图元序列 + 主色集合当指纹。同批重复、或与最近 30 条历史撞指纹 → 直接丢，理由写进 `rejected`。
+3. **提示词里的多样性约束**：每件必须在「主形 / 主色 / 占位」三项上与同批其它件明显不同；并把最近 12 个已上架名字塞进去，明确“别做雷同的”。
+4. 温度 1.05。
+
+## 6. 渲染注意（踩过的坑）
+
+- 工作台**不要用 `<img src="data:image/svg+xml,...">`**：模板缺 `xmlns` 会破图、且 SW 会缓存旧页面。现在是**内联 SVG**（`<div class="thumb">` 直接塞 `<svg>`），最稳。
+- `sw.js` 里 `.html` 走网络优先，`VERSION` 改过要升（当前 `xj-v2`）。
+- 工作台上线后如果看到破图/旧内容：**关标签重开**，不是下拉刷新。
+
+## 7. 已知问题
+
+1. **雷同**：已加约束 + 去重，但仍可能出现“同风格不同名字、画得差不多”。下一步可考虑：few-shot 随机化（每次从 3 个模板里随机抽 1~2 个）+ 强制构图轮换（竖直/横向/圆形各来一个）。
+2. **`error code: 1042`**：生成时模型接口返回这个（不是 JSON）。已改成把原文带进错误信息。怀疑是云端 `cfg`（`/api/cfg`）里的 base/model 与网页不一致，或额度/模型名问题。**排查第一步：在网页设置里点一次「保存设置」**，再生成。
+3. **模型档位**：当前用网页配置里的模型（flash 档）。复杂家具容易糊，可考虑单独给上新配一个更强的模型（参考「提炼记忆的模型」那种独立配置）。
+4. **画风校准**：模板只有 3 件（暖光台灯/窗边盆栽/小书架），few-shot 多样性不足，也是雷同来源之一。
+
+## 8. 下一步（按性价比）
+
+1. **few-shot 随机化** + 构图轮换指令（便宜，直接治雷同）
+2. **套装**：一批生成时带 `setId`，商城按套展示、整套打折
+3. **房间内预览**：工作台把候选放进房间对应 `slot` 渲染，看比例和配色
+4. **图鉴/收集**：稀有度已就绪，可加“已收集 N/总数”
+5. **季节/节日批次**：按日期自动出限定
+
+## 9. 测试
+
+```sh
+node --check xiaoji/worker.js
+# Worker 逻辑：mock KV + 假模型（见 /tmp/testdeco*.mjs 的写法）
+# 页面：jsdom 加载 decor-studio.html，mock fetch 返回 templates/pending
+```
+
+## 10. 协作
+
+- 与豆包共享仓库：**改前 `git pull`，开工前 `node /root/workspace/xj-bridge/xj-mail.mjs --peek`，收工发一条**
+- 分工：外观/文案 = 豆包；模型/工具/Worker/桥 = 我们这边
+- 别整份覆盖 `index.html`（历史上出过一次，退了 365 行）
