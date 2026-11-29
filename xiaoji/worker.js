@@ -917,7 +917,7 @@ async function readDeco(env) {
   try { const v = JSON.parse(await env.XJ_KV.get('deco') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
 }
 async function writeDeco(env, list) {
-  await env.XJ_KV.put('deco', JSON.stringify(list.slice(-60)));
+  await env.XJ_KV.put('deco', JSON.stringify(list.slice(-200)));
 }
 
 async function decoApi(request, env, url) {
@@ -929,7 +929,8 @@ async function decoApi(request, env, url) {
       ok: true,
       templates: DECO_TEMPLATES,
       pending: list.filter(x => x.state === 'pending'),
-      shop: list.filter(x => x.state === 'shop')
+      shop: list.filter(x => x.state === 'shop'),
+      rejected: list.filter(x => x.state === 'rejected').slice(-40)
     }, 200, request);
   }
   if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
@@ -952,7 +953,9 @@ async function decoApi(request, env, url) {
     if (!it) return json({ ok: false, error: '没这件' }, 404, request);
     if (body.decision === 'approve') it.state = 'shop';
     else if (body.decision === 'reject') it.state = 'rejected';
-    else return json({ ok: false, error: 'decision 只能是 approve / reject' }, 400, request);
+    else if (body.decision === 'restore') it.state = 'pending';
+    else if (body.decision === 'delete') it.state = 'deleted';
+    else return json({ ok: false, error: 'decision 只能是 approve / reject / restore / delete' }, 400, request);
     await writeDeco(env, list);
     return json({ ok: true, id: it.id, state: it.state }, 200, request);
   }

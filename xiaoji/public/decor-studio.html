@@ -79,6 +79,11 @@
 <div class="sec">已上架</div>
 <div class="grid" id="shop"></div>
 
+<details class="sec" id="trash-wrap" style="margin-top:20px">
+  <summary style="cursor:pointer">已丢掉的（点开可以捞回来）</summary>
+  <div class="grid" id="trash" style="margin-top:10px"></div>
+</details>
+
 <script>
 const $ = (id) => document.getElementById(id);
 $('tok').value = localStorage.getItem('xj_admin_token') || '';
@@ -140,10 +145,46 @@ async function load() {
     $('shop').innerHTML = '';
     (j.pending || []).forEach(it => $('pending').appendChild(card(it, true)));
     (j.shop || []).forEach(it => $('shop').appendChild(card(it, false)));
+    $('trash').innerHTML = '';
+    (j.rejected || []).forEach(it => {
+      const d = card(it, false);
+      const acts = document.createElement('div');
+      acts.className = 'acts';
+      const back = document.createElement('button');
+      back.textContent = '捞回来';
+      back.onclick = () => restore(it.id, back);
+      acts.appendChild(back);
+      d.appendChild(acts);
+      $('trash').appendChild(d);
+    });
+    if (!(j.rejected || []).length) $('trash').innerHTML = '<div class="empty">还没有丢掉的</div>';
     if (!(j.pending || []).length) $('pending').innerHTML = '<div class="empty">还没有待审的</div>';
     if (!(j.shop || []).length) $('shop').innerHTML = '<div class="empty">货架还是空的</div>';
   } catch (e) { showErr('读不到家具列表：' + (e.message || e) + '（本地打开时没有 Worker 是正常的，部署后才有）'); }
 }
+async function restore(id, btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/deco?action=decide', { method: 'POST', headers: h(), body: JSON.stringify({ id, decision: 'restore' }) });
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    toastMsg('捞回来了，回到待审核');
+    load();
+  } catch (e) { showErr('捞回来失败：' + (e.message || e)); }
+  finally { btn.disabled = false; }
+}
+
+function toastMsg(t) {
+  const el = $('err');
+  if (!el) return;
+  el.style.display = 'block';
+  el.style.background = '#f6ffed';
+  el.style.borderColor = '#b7eb8f';
+  el.style.color = '#237804';
+  el.textContent = t;
+  setTimeout(() => { el.style.display = 'none'; el.style.background = '#fff1f0'; el.style.borderColor = '#ffccc7'; el.style.color = '#a8071a'; }, 2500);
+}
+
 async function makeVariant(id, btn) {
   btn.disabled = true; btn.textContent = '…';
   try {
