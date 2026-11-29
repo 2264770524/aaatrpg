@@ -56,6 +56,7 @@ export default {
     if (url.pathname === '/api/tools') return toolsApi(request);
     if (url.pathname === '/api/job') return jobApi(request, env, url);
     if (url.pathname === '/api/backup') return backupApi(request, env);
+    if (url.pathname === '/api/deco') return decoApi(request, env, url);
     const res = await env.ASSETS.fetch(request);
     const ct = res.headers.get('content-type') || '';
     if (ct.indexOf('text/html') >= 0) {
@@ -713,4 +714,113 @@ async function backupApi(request, env) {
   await env.XJ_KV.put('backup', body);
   await env.XJ_KV.put('backup_at', String(Date.now()));
   return json({ ok: true, bytes: body.length }, 200, request);
+}
+
+/* ================= 家具上新（原型） =================
+   流程：调模型生成候选 → 校验 → 存 KV（pending）→ 页面审核 → 上架到 deco:shop
+   校验不过的直接丢弃，不让它有机会出现在页面上。
+*/
+const DECO_SLOT = ['floor', 'wall', 'desk', 'rug', 'window', 'shelf'];
+const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小家具/摆件，用 SVG 画。
+硬性要求：
+- 输出严格 JSON 数组，不要任何解释、不要 markdown 代码块
+- 每项字段：{"name":"中文名","slot":"floor|wall|desk|rug|window|shelf","price":数字(30~600),"svg":"<svg viewBox=\\"0 0 100 100\\">...</svg>"}
+- svg 必须自带 viewBox="0 0 100 100"，所有图形画在 0~100 范围内，超出会被丢
+- 只用 path / rect / circle / ellipse / line / polygon / g，不要 script、不要 image、不要外链、不要文字
+- 线条粗细 1.5~2.5，圆角，暖色系，和手绘小房间协调
+- 每件体积控制在 3KB 以内`;
+
+function decoSanitize(svg) {
+  const s = String(svg || '').trim();
+  if (!/^<svg[\s>]/i.test(s)) return { ok: false, why: '不是 svg' };
+  if (s.length > 20000) return { ok: false, why: '太大' };
+  if (/<script|on[a-z]+\s*=|<foreignObject|<image|xlink:href|href\s*=\s*["']https?:/i.test(s)) return { ok: false, why: '含不允许的元素或外链' };
+  const vb = /viewBox\s*=\s*["']([^"']+)["']/i.exec(s);
+  if (!vb) return { ok: false, why: '缺 viewBox' };
+  const nums = vb[1].trim().split(/[\s,]+/).map(Number);
+  if (nums.length !== 4 || nums.some(n => !isFinite(n)) || nums[2] <= 0 || nums[3] <= 0) return { ok: false, why: 'viewBox 不合法' };
+  const elems = (s.match(/<(path|rect|circle|ellipse|line|polygon|polyline|g)\b/gi) || []).length;
+  if (elems === 0) return { ok: false, why: '没有任何图元' };
+  if (elems > 200) return { ok: false, why: '图元太多' };
+  if (/<text/i.test(s)) return { ok: false, why: '不要文字' };
+  return { ok: true, elems };
+}
+
+async function decoGenerate(env, count) {
+  const cfg = await readCfg(env);
+  if (!cfg.base || !cfg.key || !cfg.model) throw new Error('先在网页设置里配好模型（会同步到云端）');
+  const n = Math.max(1, Math.min(4, Number(count) || 2));
+  const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: cfg.model, temperature: 0.9,
+      messages: [
+        { role: 'system', content: DECO_PROMPT.replace('N', String(n)) },
+        { role: 'user', content: '生成 ' + n + ' 件，风格统一，适合放在手绘小房间里。' }
+      ]
+    })
+  });
+  const j = await r.json();
+  let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+  txt = txt.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const a = txt.indexOf('['), b = txt.lastIndexOf(']');
+  if (a < 0 || b < a) throw new Error('模型没按 JSON 输出');
+  let arr;
+  try { arr = JSON.parse(txt.slice(a, b + 1)); } catch (e) { throw new Error('模型输出的 JSON 解析失败'); }
+  const now = Date.now();
+  const passed = [], rejected = [];
+  arr.slice(0, 6).forEach((it, i) => {
+    const chk = decoSanitize(it && it.svg);
+    if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
+    passed.push({
+      id: 'deco-' + now.toString(36) + '-' + i,
+      name: String((it && it.name) || '摆件').slice(0, 12),
+      slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : 'floor',
+      price: Math.max(30, Math.min(600, Number(it && it.price) || 120)),
+      svg: String(it.svg).slice(0, 20000),
+      createdAt: new Date().toISOString(),
+      state: 'pending'
+    });
+  });
+  const list = await readDeco(env);
+  await writeDeco(env, list.concat(passed));
+  return { passed, rejected };
+}
+
+async function readDeco(env) {
+  try { const v = JSON.parse(await env.XJ_KV.get('deco') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+async function writeDeco(env, list) {
+  await env.XJ_KV.put('deco', JSON.stringify(list.slice(-60)));
+}
+
+async function decoApi(request, env, url) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  const action = url.searchParams.get('action') || '';
+  if (action === 'list') {
+    const list = await readDeco(env);
+    return json({ ok: true, pending: list.filter(x => x.state === 'pending'), shop: list.filter(x => x.state === 'shop') }, 200, request);
+  }
+  if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  if (action === 'generate') {
+    try {
+      const r = await decoGenerate(env, body.count);
+      return json({ ok: true, ...r }, 200, request);
+    } catch (e) { return json({ ok: false, error: String(e.message || e) }, 500, request); }
+  }
+  if (action === 'decide') {
+    const list = await readDeco(env);
+    const it = list.find(x => x.id === body.id);
+    if (!it) return json({ ok: false, error: '没这件' }, 404, request);
+    if (body.decision === 'approve') it.state = 'shop';
+    else if (body.decision === 'reject') it.state = 'rejected';
+    else return json({ ok: false, error: 'decision 只能是 approve / reject' }, 400, request);
+    await writeDeco(env, list);
+    return json({ ok: true, id: it.id, state: it.state }, 200, request);
+  }
+  return json({ ok: false, error: 'action 不认识' }, 400, request);
 }
