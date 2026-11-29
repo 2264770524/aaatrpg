@@ -20,8 +20,13 @@
   .sec { font-size:12.5px; color:var(--sub); margin:18px 0 8px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
   .item { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; }
-  .item img { width:100%; aspect-ratio:1/1; display:block; background:#fafbfc; border-radius:8px; }
-  .item .nm { font-size:13px; margin-top:8px; }
+  .item .thumb { width:100%; aspect-ratio:1/1; background:#fafbfc; border-radius:8px; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  .item .thumb svg { width:100%; height:100%; display:block; }
+  .item .nm { font-size:13px; margin-top:8px; display:flex; align-items:center; gap:6px; }
+  .item .note { font-size:11.5px; color:#7a8699; margin-top:3px; line-height:1.5; }
+  .tag { font-size:10px; padding:1px 6px; border-radius:999px; }
+  .tag.rare { background:#eef3ff; color:#3b6fe0; }
+  .tag.legend { background:#fff3d6; color:#a8781a; }
   .item .meta { font-size:11.5px; color:var(--sub); margin-top:2px; }
   .item .acts { display:flex; gap:6px; margin-top:8px; }
   .item .acts button { flex:1; padding:6px 0; font-size:12px; }
@@ -35,7 +40,28 @@
 
 <div class="bar">
   <input id="tok" type="text" placeholder="站点口令（APP_TOKEN）">
-  <button class="primary" id="gen">生成 2 件</button>
+</div>
+<div class="bar">
+  <select id="style">
+    <option value="">不指定风格</option>
+    <option value="jp">日式</option>
+    <option value="nordic">北欧</option>
+    <option value="retro">复古</option>
+    <option value="cyber">赛博</option>
+    <option value="pastoral">田园</option>
+    <option value="medieval">中世纪</option>
+    <option value="magic">魔法</option>
+    <option value="xianxia">修仙</option>
+    <option value="chinese">中国风</option>
+  </select>
+  <input id="theme" type="text" placeholder="主题（可选，如 雨天午后）">
+  <select id="count">
+    <option value="2">2 件</option>
+    <option value="3" selected>3 件</option>
+    <option value="4">4 件</option>
+    <option value="6">6 件</option>
+  </select>
+  <button class="primary" id="gen">生成</button>
 </div>
 
 <div id="err" style="display:none;margin:0 0 12px;padding:10px 12px;border-radius:10px;
@@ -64,15 +90,21 @@ function h(extra) {
   if (t) o['x-xj-key'] = t;
   return o;
 }
-function svgUrl(svg) {
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg || ''));
+/* 直接把 SVG 内联进 DOM：不依赖 data URI、也不依赖浏览器对图片的 SVG 支持 */
+function svgInline(svg) {
+  let t = String(svg || '');
+  if (!/xmlns=/.test(t)) t = t.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return '<div class="thumb">' + t + '</div>';
 }
 function card(it, live) {
   const d = document.createElement('div');
   d.className = 'item';
-  d.innerHTML = '<img alt="" src="' + svgUrl(it.svg) + '">'
-    + '<div class="nm">' + it.name + '</div>'
-    + '<div class="meta">' + it.slot + ' · ' + it.price + ' 贝</div>';
+  const rar = it.rarity === 'legend' ? '<span class="tag legend">传说</span>'
+    : it.rarity === 'rare' ? '<span class="tag rare">稀有</span>' : '';
+  d.innerHTML = svgInline(it.svg)
+    + '<div class="nm">' + it.name + rar + '</div>'
+    + (it.note ? '<div class="note">' + it.note + '</div>' : '')
+    + '<div class="meta">' + it.slot + ' · ' + it.price + ' 贝' + (it.batch ? ' · ' + it.batch : '') + '</div>';
   if (live) {
     const acts = document.createElement('div');
     acts.className = 'acts';
@@ -117,7 +149,14 @@ async function decide(id, decision, node) {
 $('gen').onclick = async () => {
   $('gen').disabled = true; $('gen').textContent = '生成中…';
   try {
-    const r = await fetch('/api/deco?action=generate', { method: 'POST', headers: h(), body: JSON.stringify({ count: 2 }) });
+    const r = await fetch('/api/deco?action=generate', {
+      method: 'POST', headers: h(),
+      body: JSON.stringify({
+        count: Number($('count').value) || 3,
+        style: $('style').value || '',
+        theme: $('theme').value.trim()
+      })
+    });
     const j = await r.json();
     if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
     showErr('');
@@ -128,7 +167,7 @@ $('gen').onclick = async () => {
       : '';
     load();
   } catch (e) { showErr('生成失败：' + (e.message || e) + '\n常见原因：Worker 没配模型（网页设置里保存一次会同步到云端）、APP_TOKEN 没填、模型没按 JSON 输出。'); }
-  finally { $('gen').disabled = false; $('gen').textContent = '生成 2 件'; }
+  finally { $('gen').disabled = false; $('gen').textContent = '生成'; }
 };
 load();
 </script>

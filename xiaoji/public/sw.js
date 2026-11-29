@@ -4,7 +4,7 @@
    - 静态资源（js/css/图标/语音）：缓存优先，后台更新
    - /api/ 一律不走缓存
 */
-const VERSION = 'xj-v1';
+const VERSION = 'xj-v2';
 const SHELL = [
   '/', '/index.html', '/agent-tools.js', '/agent.js', '/agent-panel.js',
   '/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'
@@ -25,7 +25,7 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  if (req.mode === 'navigate') {
+  if (req.mode === 'navigate' || /\.html$/.test(url.pathname)) {
     e.respondWith(
       fetch(req).then(r => {
         const copy = r.clone();

@@ -733,6 +733,17 @@ async function backupApi(request, env) {
    校验不过的直接丢弃，不让它有机会出现在页面上。
 */
 const DECO_SLOT = ['floor', 'wall', 'desk', 'rug', 'window', 'shelf'];
+const DECO_STYLES = {
+  jp:        { zh: '日式',   hint: '原木色、低饱和、留白多，榻榻米与纸门的质感' },
+  nordic:    { zh: '北欧',   hint: '浅木、白灰、几何线条，简洁但有细节' },
+  retro:     { zh: '复古',   hint: '棕黄暖调、圆角、老式收音机与胶片的味道' },
+  cyber:     { zh: '赛博',   hint: '深色底 + 霓虹青紫点缀，硬边与发光条' },
+  pastoral:  { zh: '田园',   hint: '草绿与米白、藤编、小碎花，柔和自然' },
+  medieval:  { zh: '中世纪', hint: '暗木、铁艺、烛台与粗麻布，厚重古朴' },
+  magic:     { zh: '魔法',   hint: '深蓝紫、星光与符文，悬浮感，边缘带微光' },
+  xianxia:   { zh: '修仙',   hint: '玉色、云纹、青白与墨色，飘逸灵动' },
+  chinese:   { zh: '中国风', hint: '朱红与墨黑、描金、窗棂与瓷器纹样' }
+};
 /* 手绘风模板：给模型当参照，也当兜底展示 */
 const DECO_TEMPLATES = [
   { name: '暖光台灯', slot: 'desk', price: 120,
@@ -746,7 +757,7 @@ const DECO_TEMPLATES = [
 const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小家具/摆件，用 SVG 画。
 硬性要求：
 - 输出严格 JSON 数组，不要任何解释、不要 markdown 代码块
-- 每项字段：{"name":"中文名","slot":"floor|wall|desk|rug|window|shelf","price":数字(30~600),"svg":"<svg viewBox=\\"0 0 100 100\\">...</svg>"}
+- 每项字段：{"name":"中文名(≤8字)","slot":"floor|wall|desk|rug|window|shelf","price":数字(30~600),"note":"一句推荐语(≤24字，像小机在跟主人说话)","svg":"<svg viewBox=\\"0 0 100 100\\">...</svg>"}
 - svg 必须自带 viewBox="0 0 100 100"，所有图形画在 0~100 范围内，超出会被丢
 - 只用 path / rect / circle / ellipse / line / polygon / g，不要 script、不要 image、不要外链、不要文字
 - 线条粗细 1.5~2.5，圆角，暖色系，和手绘小房间协调
@@ -769,10 +780,12 @@ function decoSanitize(svg) {
   return { ok: true, elems, svg: /xmlns=/.test(s) ? s : s.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"') };
 }
 
-async function decoGenerate(env, count) {
+async function decoGenerate(env, count, styleKey, theme) {
   const cfg = await readCfg(env);
   if (!cfg.base || !cfg.key || !cfg.model) throw new Error('先在网页设置里配好模型（会同步到云端）');
-  const n = Math.max(1, Math.min(4, Number(count) || 2));
+  const n = Math.max(1, Math.min(6, Number(count) || 2));
+  const st = DECO_STYLES[styleKey] || null;
+  const themeText = String(theme || '').slice(0, 20);
   const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
@@ -780,7 +793,10 @@ async function decoGenerate(env, count) {
       model: cfg.model, temperature: 0.9,
       messages: [
         { role: 'system', content: DECO_PROMPT.replace('N', String(n)) },
-        { role: 'user', content: '参考这三件的画法（线条、圆角、配色），再生成 ' + n + ' 件新的，不要照抄：\n'
+        { role: 'user', content:
+          (st ? '风格：' + st.zh + '（' + st.hint + '）。这一批必须统一在这个风格里。\n' : '')
+          + (themeText ? '主题：' + themeText + '。所有单品要能围绕这个主题成套。\n' : '')
+          + '参考这三件的画法（线条、圆角、配色），再生成 ' + n + ' 件新的，不要照抄：\n'
           + DECO_TEMPLATES.map(t => t.name + '：' + t.svg).join('\n') }
       ]
     })
@@ -788,21 +804,32 @@ async function decoGenerate(env, count) {
   const j = await r.json();
   let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
   txt = txt.replace(/```json/gi, '').replace(/```/g, '').trim();
+  if (!txt) throw new Error('模型没返回内容（可能被限流或额度用完）');
   const a = txt.indexOf('['), b = txt.lastIndexOf(']');
-  if (a < 0 || b < a) throw new Error('模型没按 JSON 输出');
+  if (a < 0 || b < a) throw new Error('模型没按 JSON 输出：' + txt.replace(/\s+/g, ' ').slice(0, 120));
   let arr;
-  try { arr = JSON.parse(txt.slice(a, b + 1)); } catch (e) { throw new Error('模型输出的 JSON 解析失败'); }
+  try { arr = JSON.parse(txt.slice(a, b + 1)); }
+  catch (e) {
+    const head = txt.replace(/\s+/g, ' ').slice(0, 120);
+    if (/error code|invalid|rate|quota|balance/i.test(head)) throw new Error('模型接口报错：' + head);
+    throw new Error('模型输出的 JSON 解析失败：' + head);
+  }
   const now = Date.now();
   const passed = [], rejected = [];
   arr.slice(0, 6).forEach((it, i) => {
     const chk = decoSanitize(it && it.svg);
     if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
     const svgOut = chk.svg || it.svg;
+    const price = Math.max(30, Math.min(600, Number(it && it.price) || 120));
     passed.push({
       id: 'deco-' + now.toString(36) + '-' + i,
       name: String((it && it.name) || '摆件').slice(0, 12),
       slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : 'floor',
-      price: Math.max(30, Math.min(600, Number(it && it.price) || 120)),
+      price: price,
+      note: String((it && it.note) || '').slice(0, 30),
+      style: st ? st.zh : '',
+      batch: (st ? st.zh : '今日') + (themeText ? '·' + themeText : ''),
+      rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
       svg: String(svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(),
       state: 'pending'
@@ -838,7 +865,7 @@ async function decoApi(request, env, url) {
   try { body = await request.json(); } catch (e) {}
   if (action === 'generate') {
     try {
-      const r = await decoGenerate(env, body.count);
+      const r = await decoGenerate(env, body.count, body.style, body.theme);
       return json({ ok: true, ...r }, 200, request);
     } catch (e) { return json({ ok: false, error: String(e.message || e) }, 500, request); }
   }
