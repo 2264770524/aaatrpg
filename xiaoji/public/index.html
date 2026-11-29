@@ -1233,7 +1233,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-16';
+const XJ_BUILD = '2026-11-30-17';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1678,7 +1678,19 @@ const TOOL_HINTS = [
   [/搜|查一下|新闻|价格|最新|网上/, ['web_search', 'read_url']],
   [/插件|装个|安装|做个小工具/, ['build_plugin', 'bridge_status']],
   [/文件|下载目录|存到|导出成/, ['phone_files', 'send_file']],
-  [/命令|跑一下|执行|终端/, ['run_shell']]
+  [/命令|跑一下|执行|终端/, ['run_shell']],
+  [/剪贴板|复制|粘贴|刚拷/, ['clipboard']],
+  [/念|读出来|朗读|语音|说出来/, ['speak']],
+  [/通知|弹个提醒/, ['notify', 'schedule_reminder']],
+  [/定位|位置|附近|在哪/, ['get_location', 'get_weather']],
+  [/打开|网址|链接|浏览器/, ['open_url', 'read_url']],
+  [/分享到|分享给/, ['share']],
+  [/导出|备份|存一份/, ['export_data', 'send_file']],
+  [/电量|多少电|电池|什么手机|什么设备|屏幕/, ['device_info']],
+  [/心情|情绪|累不累/, ['set_mood', 'get_context']],
+  [/接口|网页请求|webhook|POST/, ['http_request']],
+  [/写代码|跑个脚本|算一下/, ['code_exec']],
+  [/桥|连上没有|在不在/, ['bridge_status']]
 ];
 const TOOL_CORE = ['get_context', 'get_weather', 'search_memory', 'add_ledger', 'query_ledger'];
 function pickTools(text) {

@@ -664,11 +664,14 @@
     }, ['action']),
     confirmText: function (a) { return a.action === 'get' ? '小机想读一下你现在的剪贴板内容，允许吗？' : '小机想把这段放进你的剪贴板：\n' + clip(a.text, 120) + '\n\n允许吗？'; },
     run: async function (a) {
+      if (!navigator.clipboard) return { ok: false, err: '这个浏览器不让读剪贴板（需要 https，且页面在前台）' };
       if (a.action === 'set') {
         await navigator.clipboard.writeText(String(a.text || ''));
         return { ok: true };
       }
-      var t = await navigator.clipboard.readText();
+      var t;
+      try { t = await navigator.clipboard.readText(); }
+      catch (e) { return { ok: false, err: '系统没给读剪贴板的权限（' + String((e && e.name) || e) + '）。请在弹窗里点允许，或者把网页切到前台再试' }; }
       if (!t) return { ok: false, err: '剪贴板是空的' };
       return { ok: true, text: clip(t, 3000) };
     }
