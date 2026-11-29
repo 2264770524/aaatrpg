@@ -4489,6 +4489,31 @@ $('cfg-botreset').onclick = () => {
   saveAll(); renderBotBalText();
   toast('小机的账户已清空');
 };
+/* 行为开关改了立刻落盘：以前只点「保存设置」才存，切页面回来会被重渲染打回去 */
+const LIVE_SETTINGS = [
+  ['cfg-free', 'freeMode', el => el.checked],
+  ['cfg-agent', 'agentMode', el => el.checked],
+  ['cfg-webauto', 'webAuto', el => el.checked],
+  ['cfg-webSearch', 'webSearch', el => el.checked],
+  ['cfg-autMem', 'autoMem', el => el.checked],
+  ['cfg-freepreset', 'freePreset', el => el.value],
+  ['cfg-freedepth', 'freeDepth', el => Math.max(0, Math.min(4, Number(el.value) || 0))],
+  ['cfg-freeprefill', 'freePrefill', el => el.value]
+];
+function bindLiveSettings() {
+  LIVE_SETTINGS.forEach(function (item) {
+    const id = item[0], key = item[1], read = item[2];
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('change', function () {
+      settings[key] = read(el);
+      saveAll();
+      if (id === 'cfg-free') toast(el.checked ? '自由模式已开' : '自由模式已关');
+    });
+  });
+}
+if (document.readyState !== 'loading') bindLiveSettings(); else document.addEventListener('DOMContentLoaded', bindLiveSettings);
+
 function loadSettingsToForm() {
   ensureProfiles();
   $('cfg-pname').value = settings.pname || '';
