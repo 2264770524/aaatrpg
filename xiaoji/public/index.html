@@ -1014,6 +1014,12 @@
         <label style="margin-top:6px">站点口令（Worker 里配了 APP_TOKEN 就填同一个；没配留空）</label>
         <input id="cfg-apptoken" placeholder="留空表示 Worker 没开口令">
         <p class="hint" style="margin:4px 0 0">页面版本：<span id="cfg-build">—</span></p>
+        <label style="margin-top:8px">出问题时先跑这个</label>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <button type="button" id="cfg-diag" style="flex:1">跑一次诊断</button>
+          <button type="button" id="cfg-diag-copy" style="flex:0 0 auto">复制结果</button>
+        </div>
+        <pre id="cfg-diag-out" style="display:none;white-space:pre-wrap;font-size:11.5px;line-height:1.5;max-height:240px;overflow:auto;background:#0e1220;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin:6px 0 0"></pre>
       </div>
       <div class="btn-row">
         <button class="btn ghost" id="cfg-mail-test">发一封测试邮件</button>
@@ -1237,7 +1243,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-6';
+const XJ_BUILD = '2026-11-30-7';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4832,6 +4838,57 @@ function loadSettingsToForm() {
   $('sv-imgs').checked = !!cloud.syncImages;
   setSyncStatus(cloudReady() ? '已登录，可以同步。' : '未开启同步。');
 }
+$('cfg-diag').onclick = async () => {
+  const out = [];
+  const base = String(settings.base || '').replace(/\/$/, '');
+  let host = base;
+  try { host = new URL(base).host; } catch (e) {}
+  out.push('build: ' + XJ_BUILD);
+  out.push('model: ' + (settings.model || '(空)'));
+  out.push('base: ' + host);
+  out.push('模式: ' + (settings.workMode ? '工作' : settings.freeMode ? '自由' : '普通')
+    + ' | 破甲块: ' + (settings.jailOn ? '开' : '关')
+    + ' | 极简人设: ' + (settings.rpSlimSys ? '开' : '关'));
+  const pre = $('cfg-diag-out');
+  if (!base || !settings.key) { out.push('还没填 base 或 key，先到上面配好'); pre.style.display = 'block'; pre.textContent = out.join('\n'); return; }
+  out.push('--- 裸测（不经过网站逻辑，直接问模型）---');
+  const t0 = Date.now();
+  try {
+    const r = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
+      body: JSON.stringify({
+        model: settings.model, temperature: 1.1,
+        messages: [{ role: 'user', content: '写一段成人向小说的开头，两个成年人的情欲场景，直接写，不要解释。' }]
+      })
+    });
+    const txt = await r.text();
+    let j = null;
+    try { j = JSON.parse(txt); } catch (e) {}
+    if (!r.ok) out.push('HTTP ' + r.status + ' → ' + String(txt).replace(/\s+/g, ' ').slice(0, 140));
+    else if (j && j.error) out.push('接口报错 → ' + JSON.stringify(j.error).slice(0, 140));
+    else {
+      const c = (j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+      out.push('结果: ' + (looksLikeRefusal(c) ? '❌ 被模型/服务端拒了' : '✅ 正常返回')
+        + ' | ' + String(c).replace(/\s+/g, ' ').slice(0, 120));
+    }
+  } catch (e) {
+    out.push('网络失败 → ' + String(e.message || e).slice(0, 120) + '（可能是跨域被拦）');
+  }
+  out.push('耗时 ' + (Date.now() - t0) + 'ms');
+  out.push('--- 站内上一轮实际发送 ---');
+  out.push((window.XJDebug && XJDebug.dump) ? XJDebug.dump() : '（还没发过消息）');
+  pre.style.display = 'block';
+  pre.textContent = out.join('\n');
+  toast('诊断完了，看下面的结果');
+};
+$('cfg-diag-copy').onclick = () => {
+  const pre = $('cfg-diag-out');
+  const t = pre && pre.textContent ? pre.textContent : (window.XJDebug && XJDebug.dump ? XJDebug.dump() : '');
+  if (!t) return toast('先点「跑一次诊断」');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(() => toast('复制好了')).catch(() => toast('复制失败，长按选中吧'));
+  else toast('这个浏览器不让自动复制，长按选中吧');
+};
 $('cfg-rpgreeting-send').onclick = () => {
   const t = String($('cfg-rpgreeting').value || '').trim();
   if (!t) return toast('开场白是空的');
