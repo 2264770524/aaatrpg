@@ -57,6 +57,10 @@ export default {
     if (url.pathname === '/api/job') return jobApi(request, env, url);
     if (url.pathname === '/api/backup') return backupApi(request, env);
     if (url.pathname === '/api/deco') return decoApi(request, env, url);
+    if (url.pathname === '/api/push/key') return pushKeyApi(request, env);
+    if (url.pathname === '/api/push/subscribe') return pushSubApi(request, env);
+    if (url.pathname === '/api/push/send') return pushSendApi(request, env);
+    if (url.pathname === '/api/push/note') return pushNoteApi(request, env);
     const res = await env.ASSETS.fetch(request);
     const ct = res.headers.get('content-type') || '';
     if (ct.indexOf('text/html') >= 0) {
@@ -841,4 +845,119 @@ async function decoApi(request, env, url) {
     return json({ ok: true, id: it.id, state: it.state }, 200, request);
   }
   return json({ ok: false, error: 'action 不认识' }, 400, request);
+}
+
+
+/* ================= Web Push（空包推送） =================
+   只签 VAPID JWT 发一个没有正文的推，SW 醒来后自己回站点取内容。
+   需要 secret：VAPID_PUBLIC / VAPID_PRIVATE（web-push generate-vapid-keys 生成）
+*/
+function b64urlEncode(buf) {
+  let s = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64urlDecode(str) {
+  const s = String(str).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = s.length % 4 ? '='.repeat(4 - (s.length % 4)) : '';
+  const bin = atob(s + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function vapidAuthHeader(env, endpoint) {
+  if (!env.VAPID_PUBLIC || !env.VAPID_PRIVATE) throw new Error('Worker 没配 VAPID_PUBLIC / VAPID_PRIVATE');
+  const pub = b64urlDecode(env.VAPID_PUBLIC);
+  if (pub.length !== 65 || pub[0] !== 4) throw new Error('VAPID_PUBLIC 不是未压缩的 P-256 公钥');
+  const x = b64urlEncode(pub.slice(1, 33));
+  const y = b64urlEncode(pub.slice(33, 65));
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    { kty: 'EC', crv: 'P-256', d: env.VAPID_PRIVATE, x: x, y: y, ext: false },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  const url = new URL(endpoint);
+  const header = { typ: 'JWT', alg: 'ES256' };
+  const payload = {
+    aud: url.origin,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: 'mailto:' + (env.PUSH_MAILTO || 'xiaoji@example.com')
+  };
+  const enc = (o) => b64urlEncode(new TextEncoder().encode(JSON.stringify(o)));
+  const signingInput = enc(header) + '.' + enc(payload);
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(signingInput));
+  const jwt = signingInput + '.' + b64urlEncode(sig);
+  return 'vapid t=' + jwt + ', k=' + env.VAPID_PUBLIC;
+}
+
+async function readPushSubs(env) {
+  try { const v = JSON.parse(await env.XJ_KV.get('push:subs') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+async function writePushSubs(env, list) {
+  await env.XJ_KV.put('push:subs', JSON.stringify(list.slice(-10)));
+}
+
+function pushKeyApi(request, env) {
+  if (!env.VAPID_PUBLIC) return json({ ok: false, error: 'Worker 没配 VAPID_PUBLIC' }, 503, request);
+  return json({ ok: true, key: env.VAPID_PUBLIC }, 200, request);
+}
+
+async function pushSubApi(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const sub = body && body.subscription;
+  if (!sub || !sub.endpoint) return json({ ok: false, error: 'subscription 缺 endpoint' }, 400, request);
+  const list = await readPushSubs(env);
+  const i = list.findIndex(x => x.endpoint === sub.endpoint);
+  const rec = { endpoint: sub.endpoint, keys: sub.keys || {}, at: Date.now() };
+  if (i >= 0) list[i] = rec; else list.push(rec);
+  await writePushSubs(env, list);
+  return json({ ok: true, count: list.length }, 200, request);
+}
+
+async function pushNoteApi(request, env) {
+  const raw = await env.XJ_KV.get('push:note');
+  let n = null;
+  try { n = raw ? JSON.parse(raw) : null; } catch (e) {}
+  if (!n) n = { title: '小机', body: '在呢。', at: Date.now() };
+  return new Response(JSON.stringify({ ok: true, ...n }), {
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors(request) }
+  });
+}
+
+async function pushSendApi(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const note = { title: String(body.title || '小机').slice(0, 40), body: String(body.body || '在呢。').slice(0, 120), at: Date.now() };
+  await env.XJ_KV.put('push:note', JSON.stringify(note));
+  const subs = await readPushSubs(env);
+  if (!subs.length) return json({ ok: false, error: '还没有设备订阅，先在设置里打开「手机通知」' }, 400, request);
+  const results = [];
+  const alive = [];
+  for (const s of subs) {
+    try {
+      const auth = await vapidAuthHeader(env, s.endpoint);
+      const r = await fetch(s.endpoint, {
+        method: 'POST',
+        headers: { 'Authorization': auth, 'TTL': '60', 'Content-Length': '0' }
+      });
+      results.push({ ok: r.ok, status: r.status });
+      if (r.status !== 404 && r.status !== 410) alive.push(s);
+    } catch (e) {
+      results.push({ ok: false, error: String(e.message || e) });
+      alive.push(s);
+    }
+  }
+  if (alive.length !== subs.length) await writePushSubs(env, alive);
+  return json({ ok: results.some(r => r.ok), results, devices: subs.length }, 200, request);
 }

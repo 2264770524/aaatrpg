@@ -1,4 +1,29 @@
 
+## Web Push（手机通知）
+
+空包推送：只发一个 `TTL` + VAPID 认证的 POST，不带正文；Service Worker 被唤醒后自己 `fetch('/api/push/note')` 取内容再 `showNotification`。这样不用在 Worker 里手写 aes128gcm 加密。
+
+需要三个变量：
+
+```bash
+npx web-push generate-vapid-keys          # 得到 public / private
+npx wrangler secret put VAPID_PUBLIC
+npx wrangler secret put VAPID_PRIVATE
+npx wrangler secret put PUSH_MAILTO       # 可选，JWT 里的 sub，填你邮箱
+```
+
+接口：
+
+| 路径 | 作用 |
+|---|---|
+| `GET /api/push/key` | 返回公钥，页面订阅时用 |
+| `POST /api/push/subscribe` | 存 device 订阅（要 APP_TOKEN） |
+| `POST /api/push/send` | 发一条（要 APP_TOKEN），内容存 KV 的 `push:note` |
+| `GET /api/push/note` | SW 取最新一条通知内容 |
+
+页面：设置 →「手机通知」→ 开启通知 / 发测试推送。
+
+
 ## 备份与恢复
 
 设置 → 站点口令下面：

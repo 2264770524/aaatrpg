@@ -50,3 +50,33 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('message', (e) => {
   if (e.data === 'skip-waiting') self.skipWaiting();
 });
+
+
+/* ---------- Web Push ---------- */
+self.addEventListener('push', (e) => {
+  e.waitUntil((async () => {
+    let n = { title: '小机', body: '在呢。' };
+    try {
+      const r = await fetch('/api/push/note', { cache: 'no-store' });
+      if (r.ok) { const j = await r.json(); n = { title: j.title || n.title, body: j.body || n.body }; }
+    } catch (err) {}
+    await self.registration.showNotification(n.title, { body: n.body, tag: 'xj', icon: '/icon-192.png', badge: '/icon-192.png' });
+  })());
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of all) { if ('focus' in c) return c.focus(); }
+    return self.clients.openWindow('/');
+  })());
+});
+
+/* 主页发来的"立刻推一条"（调试用） */
+self.addEventListener('message', (e) => {
+  if (e.data === 'skip-waiting') self.skipWaiting();
+  if (e.data && e.data.type === 'test-notify') {
+    self.registration.showNotification(e.data.title || '小机', { body: e.data.body || '测试通知', icon: '/icon-192.png' });
+  }
+});

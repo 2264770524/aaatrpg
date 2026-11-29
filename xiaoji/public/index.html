@@ -1011,6 +1011,12 @@
         <label style="margin-top:6px">站点口令（Worker 里配了 APP_TOKEN 就填同一个；没配留空）</label>
         <input id="cfg-apptoken" placeholder="留空表示 Worker 没开口令">
         <p class="hint" style="margin:4px 0 0">页面版本：<span id="cfg-build">—</span></p>
+        <label style="margin-top:12px">手机通知（Web Push）</label>
+        <p class="hint" id="cfg-push-note" style="margin:4px 0 0">点右边按钮开启；安卓 Chrome 支持，iOS 要先「添加到主屏幕」</p>
+        <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+          <button type="button" id="cfg-push-on" style="flex:1;min-width:110px">开启通知</button>
+          <button type="button" id="cfg-push-test" style="flex:1;min-width:110px">发测试推送</button>
+        </div>
         <label style="margin-top:12px">存储</label>
         <p class="hint" id="cfg-store-note" style="margin:4px 0 0">点下面算一下</p>
         <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
@@ -1258,7 +1264,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-23';
+const XJ_BUILD = '2026-11-30-24';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4795,6 +4801,7 @@ function loadSettingsToForm() {
   $('cfg-mail-to').value = settings.mailTo || '';
   if ($('cfg-apptoken')) $('cfg-apptoken').value = settings.appToken || '';
   if ($('cfg-build')) $('cfg-build').textContent = XJ_BUILD;
+  if (typeof pushUpdateNote === 'function') setTimeout(pushUpdateNote, 50);
   const qp = $('cfg-qr-preview');
   if (settings.payqr) { qp.src = settings.payqr; qp.style.display = 'block'; }
   else { qp.removeAttribute('src'); qp.style.display = 'none'; }
@@ -4911,6 +4918,59 @@ $('cfg-bk-cloud-down').onclick = async () => {
     if ($('cfg-bk-note')) $('cfg-bk-note').textContent = '已从云端恢复：' + res.messages + ' 条消息';
     toast('从云端恢复好了');
   } catch (e) { toast('恢复失败：' + (e.message || e)); }
+};
+
+function b64uToBytes(s) {
+  const t = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = t.length % 4 ? '='.repeat(4 - (t.length % 4)) : '';
+  const bin = atob(t + pad);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+async function pushUpdateNote() {
+  const el = $('cfg-push-note');
+  if (!el) return;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) { el.textContent = '这个浏览器不支持推送（iOS 需要先添加到主屏幕）'; return; }
+  if (!('Notification' in window)) { el.textContent = '这个浏览器没有通知 API'; return; }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    el.textContent = sub
+      ? '已开启：这台设备能收到推送（权限 ' + Notification.permission + '）'
+      : '还没开启，点「开启通知」；权限 ' + Notification.permission;
+  } catch (e) { el.textContent = '状态读不到：' + (e.message || e); }
+}
+
+$('cfg-push-on').onclick = async () => {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return toast('这个浏览器不支持推送');
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('没给通知权限，去浏览器设置里开'); return pushUpdateNote(); }
+    const reg = await navigator.serviceWorker.ready;
+    const kr = await fetch('/api/push/key');
+    const kj = await kr.json().catch(function () { return {}; });
+    if (!kj.ok || !kj.key) { toast(kj.error || 'Worker 没配 VAPID_PUBLIC'); return; }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(kj.key) });
+    }
+    const r = await fetch('/api/push/subscribe', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ subscription: sub.toJSON() }) });
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    toast('通知开了（这台设备已登记）');
+    pushUpdateNote();
+  } catch (e) { toast('开启失败：' + (e.message || e)); }
+};
+
+$('cfg-push-test').onclick = async () => {
+  try {
+    const r = await fetch('/api/push/send', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ title: '小机', body: '这是一条测试推送，收到了就说明通了。' }) });
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    toast('推送发出去了，看看通知栏');
+  } catch (e) { toast('推送失败：' + (e.message || e)); }
 };
 
 async function scanStorage() {
