@@ -641,6 +641,15 @@
   border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.5);
   color: inherit; font-size: 13px; line-height: 20px; text-align: center; opacity: .5; cursor: pointer; }
 .msg-del:active { opacity: 1; }
+.more-sheet { position: fixed; inset: 0; background: rgba(0,0,0,.28); display: none; z-index: 60;
+  align-items: flex-end; justify-content: center; }
+.more-sheet.show { display: flex; }
+.more-card { background: var(--card); width: 100%; max-width: 480px; border-radius: 16px 16px 0 0;
+  padding: 16px 14px calc(18px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 24px rgba(0,0,0,.12); }
+.more-title { font-size: 13px; color: var(--text-sub); margin-bottom: 10px; }
+.more-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.more-grid button { padding: 12px 4px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg);
+  font-size: 12.5px; color: inherit; }
 .file-card { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 9px 12px;
   border-radius: 10px; border: 1px solid rgba(120,160,255,.35); background: rgba(120,160,255,.10);
   text-decoration: none; color: inherit; }
@@ -665,14 +674,31 @@
       <p>一个慢慢了解你的机器人助手</p>
     </div>
     <div class="chips">
-      <button class="model-chip icon-chip" id="skin-btn" title="换皮肤">🎨</button>
       <button class="model-chip" id="model-chip" title="点这里切换模型">🧠 <span class="nm" id="model-chip-name">未设置</span></button>
-      <a class="model-chip icon-chip" href="./uno/" style="text-decoration:none" title="和小机打一局 UNO">🎴</a>
-      <button class="model-chip" id="decor-btn" title="布置小屋">布置</button>
-      <button class="model-chip icon-chip" id="room-btn" title="进屋看看">🚪</button>
+      <button class="model-chip icon-chip" id="more-btn" title="更多">⋯</button>
+      <!-- 原来的入口留在这里，只是不显示，供「更多」菜单调用 -->
+      <button id="skin-btn" style="display:none"></button>
+      <button id="decor-btn" style="display:none"></button>
+      <button id="room-btn" style="display:none"></button>
+      <a id="uno-btn" href="./uno/" style="display:none"></a>
     </div>
   </div>
 </header>
+
+<div class="more-sheet" id="more-sheet">
+  <div class="more-card">
+    <div class="more-title">更多</div>
+    <div class="more-grid">
+      <button data-more="room">🚪 房间</button>
+      <button data-more="decor">🛠 布置</button>
+      <button data-more="skin">🎨 换肤</button>
+      <button data-more="char">👥 角色</button>
+      <button data-more="diet">🍚 饮食</button>
+      <button data-more="shop">🛍 购物</button>
+      <button data-more="uno">🎴 UNO</button>
+    </div>
+  </div>
+</div>
 
 <main>
   <!-- 聊天 -->
@@ -815,10 +841,7 @@
       </div>
       </details>
       <p class="hint">
-        设置和 Key 只存在本机浏览器，不会上传到其他地方。<br>
-        发图片需要当前模型支持看图（视觉模型）；如果模型不支持，发图可能报错。<br>
-        联网搜索仅 DeepSeek flash 模型可用，搜索按次计费（约 5 元/千次），token 费用另算；其他模型开了可能报错，到时关掉即可。<br>
-        注意：部分模型接口不允许浏览器直接访问（跨域限制），如果发送时报错，可能需要换一个支持浏览器调用的接口或中转地址。
+        设置和 Key 只存在本机浏览器；发图需要模型支持视觉；联网搜索仅部分模型可用。
       </p>
 
       <details class="set-sec">
@@ -1122,11 +1145,8 @@
 
 <nav>
   <button data-view="chat-view" class="active"><span class="ico">💬</span>聊天</button>
-  <button data-view="char-view"><span class="ico">👥</span>角色</button>
   <button data-view="mem-view"><span class="ico">🗂️</span>记忆</button>
-  <button data-view="ledger-view"><span class="ico">📒</span>账单</button>
-  <button data-view="diet-view"><span class="ico">🍚</span>饮食</button>
-  <button data-view="shop-view"><span class="ico">🛍️</span>购物</button>
+  <button data-view="ledger-view"><span class="ico">📒</span>记账</button>
   <button data-view="set-view"><span class="ico">⚙️</span>设置</button>
 </nav>
 
@@ -1213,7 +1233,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-15';
+const XJ_BUILD = '2026-11-30-16';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4541,6 +4561,23 @@ $('img-quick-custom').onchange = () => {
   toast('生图模型已换成 ' + v);
 };
 $('model-chip').onclick = openModelSheet;
+$('more-btn').onclick = () => $('more-sheet').classList.add('show');
+$('more-sheet').onclick = (e) => {
+  if (e.target === $('more-sheet')) $('more-sheet').classList.remove('show');
+};
+document.querySelectorAll('#more-sheet [data-more]').forEach(btn => {
+  btn.onclick = () => {
+    $('more-sheet').classList.remove('show');
+    const k = btn.dataset.more;
+    if (k === 'room') $('room-btn').click();
+    else if (k === 'decor') $('decor-btn').click();
+    else if (k === 'skin') $('skin-btn').click();
+    else if (k === 'uno') $('uno-btn').click();
+    else if (k === 'char') switchView('char-view');
+    else if (k === 'diet') switchView('diet-view');
+    else if (k === 'shop') switchView('shop-view');
+  };
+});
 $('model-sheet-close').onclick = closeModelSheet;
 $('model-sheet').onclick = e => { if (e.target.id === 'model-sheet') closeModelSheet(); };
 $('profile-add-toggle').onclick = () => {
