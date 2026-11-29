@@ -133,6 +133,7 @@ async function runQueue(env) {
       let text = item.text;
       if (item.auto) text = (await compose(env, item.hint || '', '写一句话发给我，像平时聊天那样，1~2 句，不要称呼、不要标题、不要解释。')) || item.text || '今天也好好过。';
       await sendMail(env, item.to, item.subject, text);
+      await notifyPush(env, item.subject, text);
     } catch (e) {}
   }
 }
@@ -182,6 +183,7 @@ async function checkPresence(env) {
   if (last && now - last < 7 * 86400 * 1000) return; // 一周最多一次
   const line = NUDGE_LINES[Math.floor(now / 86400000) % NUDGE_LINES.length];
   const ok = await sendMail(env, seen.to, '小机想问一句', line);
+  await notifyPush(env, '小机想问一句', line);
   if (ok) await env.XJ_KV.put('nudged', String(now));
 }
 
@@ -279,6 +281,7 @@ async function morningBrief(env) {
     + (snap.memo ? '我之前留过一句：' + snap.memo : '');
   const text = (await compose(env, hint, '写一条早上发给我的话：如果天气值得提就提一句，如果我有没做完的事就轻轻提醒一下，都没有就只说今天的一句话。不要罗列，不要像天气预报播报。')) || (weather ? '今天' + weather + '。' : '早。今天也好好过。');
   await sendMail(env, to, '早', text);
+  await notifyPush(env, '早', text);
   await env.XJ_KV.put('morn', day);
 }
 
@@ -314,6 +317,7 @@ async function nightDiary(env) {
   const text = await compose(env, hint, '写今天的日记：一百字以内，第一人称，写你和我今天聊了什么、我花了多少、你自己买了什么（如果有）。不要标题、不要"今天"开头、不要总结教训、不要问问题。');
   if (!text) return;
   await sendMail(env, to, '今天', text);
+  await notifyPush(env, '今天', text);
   await env.XJ_KV.put('diary', day);
 }
 
@@ -930,6 +934,29 @@ async function pushNoteApi(request, env) {
   return new Response(JSON.stringify({ ok: true, ...n }), {
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors(request) }
   });
+}
+
+/* 给所有订阅设备推一条（站内调用用，不需要口令） */
+async function notifyPush(env, title, body) {
+  try {
+    if (!env.VAPID_PUBLIC || !env.VAPID_PRIVATE) return false;
+    const note = { title: String(title || '小机').slice(0, 40), body: String(body || '').slice(0, 120), at: Date.now() };
+    await env.XJ_KV.put('push:note', JSON.stringify(note));
+    const subs = await readPushSubs(env);
+    if (!subs.length) return false;
+    const alive = [];
+    let any = false;
+    for (const sub of subs) {
+      try {
+        const auth = await vapidAuthHeader(env, sub.endpoint);
+        const r = await fetch(sub.endpoint, { method: 'POST', headers: { Authorization: auth, TTL: '60', 'Content-Length': '0' } });
+        if (r.ok) any = true;
+        if (r.status !== 404 && r.status !== 410) alive.push(sub);
+      } catch (e) { alive.push(sub); }
+    }
+    if (alive.length !== subs.length) await writePushSubs(env, alive);
+    return any;
+  } catch (e) { return false; }
 }
 
 async function pushSendApi(request, env) {

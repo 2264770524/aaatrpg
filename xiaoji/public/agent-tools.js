@@ -640,6 +640,20 @@
   });
 
   register({
+    name: 'push_note', group: '设备', tier: 1, label: '推通知',
+    desc: '给主人手机推一条系统通知（关掉网页也能收到，需要在设置里开过「手机通知」）。适合「到点了」「我想到一件事」这种一句话提醒。',
+    parameters: P({
+      title: { type: 'string', description: '标题，10 字以内' },
+      body: { type: 'string', description: '正文，40 字以内' }
+    }, ['title', 'body']),
+    run: async function (a) {
+      var j = await api('/api/push/send', { body: { title: String(a.title || '小机'), body: String(a.body || '') } });
+      if (!j.ok) return { ok: false, err: '没推出去：' + (j.error || '未知原因') };
+      return { ok: true, devices: j.devices || 0 };
+    }
+  });
+
+  register({
     name: 'speak', group: '设备', tier: 1, label: '说话',
     desc: '用系统语音把一句话念出来（主人戴耳机、不方便看屏幕时用）。',
     parameters: P({ text: { type: 'string', description: '要念的话，80 字以内' } }, ['text']),
