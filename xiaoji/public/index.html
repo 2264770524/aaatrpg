@@ -1195,7 +1195,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-13';
+const XJ_BUILD = '2026-11-30-19';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -2677,6 +2677,15 @@ async function send(opt) {
   const fromRoom = !!(opt && opt.room);
   const text = (opt && typeof opt.text === 'string' ? opt.text : input.value).trim();
   if (!text && !pendingImage && !pendingFile) return;
+  // Chrome 读剪贴板需要「用户手势」，模型回过来时手势早过期了。
+  // 所以在这次点击里先读出来存着，工具要用直接拿。
+  if (/剪贴板|复制|粘贴|刚拷/.test(text) && navigator.clipboard && navigator.clipboard.readText) {
+    try {
+      navigator.clipboard.readText().then(function (t) {
+        if (t) window.__xjClip = { text: String(t), at: Date.now() };
+      }).catch(function () {});
+    } catch (e) {}
+  }
   if (!settings.base || !settings.key || !settings.model) {
     toast('请先在「设置」里填好 API 地址、Key 和模型');
     switchView('set-view');
