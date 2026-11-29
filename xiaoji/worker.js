@@ -963,9 +963,9 @@ async function notifyPush(env, title, body) {
 async function pushSendApi(request, env) {
   if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
-  if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
   let body = {};
   try { body = await request.json(); } catch (e) {}
+  if (!authOk(request, env) && !jobTokenOk(env, body.token)) return json({ ok: false, error: '口令不对' }, 401, request);
   const note = { title: String(body.title || '小机').slice(0, 40), body: String(body.body || '在呢。').slice(0, 120), at: Date.now() };
   await env.XJ_KV.put('push:note', JSON.stringify(note));
   const subs = await readPushSubs(env);

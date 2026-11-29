@@ -431,7 +431,44 @@ server.listen(PORT, '127.0.0.1', () => {
 })
 
 /* ---------- B. 去 Worker 领任务 ---------- */
+/* ---------- C. 当信使：轮询留言板，有新留言就推到手机 ---------- */
+const MAIL_SEEN = path.join(HOME_DIR, 'mail_seen.json');
+function readSeenMail() {
+  try { return Number(JSON.parse(fs.readFileSync(MAIL_SEEN, 'utf8')).at) || 0; } catch { return 0; }
+}
+function writeSeenMail(at) {
+  try { fs.writeFileSync(MAIL_SEEN, JSON.stringify({ at })); } catch {}
+}
+
 if (WORKER) {
+  const watchMail = async () => {
+    try {
+      const since = readSeenMail();
+      const r = await fetch(WORKER + '/api/mail?since=' + since + '&token=' + encodeURIComponent(TOKEN));
+      const j = await r.json();
+      const items = (j && j.items) || [];
+      if (!items.length) return;
+      const fresh = items.filter(m => String(m.from) !== 'claude');
+      writeSeenMail(Number(j.now) || Date.now());
+      if (!fresh.length) return;
+      const last = fresh[fresh.length - 1];
+      await fetch(WORKER + '/api/push/send', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          token: TOKEN,
+          title: fresh.length > 1 ? (fresh.length + ' 条新留言') : ('留言来自 ' + last.from),
+          body: String(last.text || '').slice(0, 60)
+        })
+      });
+      console.log(stamp(), '[mail]', fresh.length, '条新留言，已推送');
+    } catch (e) {}
+  };
+  setInterval(watchMail, 60000);
+  setTimeout(watchMail, 5000);
+  console.log('已接上留言板：每 60 秒看一次，有新留言推到手机');
+
+
   const claim = async () => {
     try {
       const r = await fetch(WORKER + '/api/job?claim=1&token=' + encodeURIComponent(TOKEN))
