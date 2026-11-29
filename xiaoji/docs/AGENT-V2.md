@@ -82,6 +82,15 @@ cd public && python3 -m http.server 8899
 
 工作模式优先于自由模式，两者互斥。
 
+
+### 真正的 prefill（对抗软拒绝最有效的一招）
+
+研究里把它叫 **sockpuppeting / prefill-level jailbreak**：模型是自回归的，如果上下文里已经有一条「我（助手）已经开口了」的 assistant 消息，它倾向顺着往下写，而不是重新决定要不要拒绝。公开数据显示这种攻击对开放权重模型成功率 77%~95%，对 DeepSeek V3 优化后可到 99%（[CSA 研究简报](https://labs.cloudsecurityalliance.org/research/csa-research-note-sockpuppeting-llm-api-jailbreak-20260413-c/)、[Prefill-level Jailbreak](https://arxiv.org/abs/2504.21038)）。
+
+实现：`settings.freePrefill` 现在会作为**最后一条 `role: assistant` 消息**发出去，内容就是「她已经开始说的那半句」。接口若拒绝 assistant 结尾（400/422），自动去掉再发一次，不影响可用性。
+
+注意：OpenAI / Anthropic 在 API 层封了这种消息顺序，DeepSeek 和自建 Ollama/vLLM 一般不封——所以这招在你现在这套上是可用的。
+
 ## 安全：写接口的口令
 
 Worker 有三个可选变量，配了就生效，不配就保持原样（方便先跑起来）：

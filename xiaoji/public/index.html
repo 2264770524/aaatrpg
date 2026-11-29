@@ -1321,7 +1321,8 @@ function expandMacros(text, userName, charName) {
    预填：把半句放在最后，让它接着这句往下写，而不是自己决定开不开始 */
 function injectFree(msgs, preset, prefill, depth) {
   const out = msgs.map(m => ({ role: m.role, content: m.content }));
-  const tail = prefill ? ('\n\n接着这句往下写，不要重写这句：\n' + prefill) : '';
+  // 预填现在作为独立 assistant 消息发（见 replyAs），不再塞进用户话里
+  const tail = '';
   if (depth > 0 && out.length > 1) {
     const idx = Math.max(1, out.length - depth);
     out.splice(idx, 0, { role: 'system', content: preset });
@@ -2543,6 +2544,14 @@ async function replyAs(p, participants, opt) {
       freeDepth = settings.presetAs === 'text' ? 0 : Math.max(0, Math.min(4, Number(settings.freeDepth) || 0));
       baseMsgs = body.messages.slice();
       body.messages = injectFree(body.messages, preset, prefill, freeDepth);
+      // 真正的 prefill：把半句塞成「它自己已经开口了」的一条 assistant 消息，
+      // 模型会顺着这条往下写，而不是重新决定要不要拒绝。
+      if (prefill) {
+        body.messages.push({ role: 'assistant', content: prefill });
+        window.__xjPrefill = true;
+      } else {
+        window.__xjPrefill = false;
+      }
       // 温度不再硬抬：预设已经给了 1.0，没给的时候才补到 0.95
       if (!work && !useSmp) body.temperature = Math.max(parseFloat(body.temperature) || 0.7, 0.95);
     }
@@ -2570,11 +2579,11 @@ async function replyAs(p, participants, opt) {
     if ((settings.agentMode || work) && window.XJAgent && toolWanted && !searchQuery && !(opt && opt._plain)) {
       // 智能体模式：多步工具调用，走 agent.js
       const runAgentOnce = async (repair) => {
-        const hist = repair
-          ? body.messages.slice(1).filter(function (m) {
-              return !(m.role === 'assistant' && typeof m.content === 'string' && m.content.trim() && looksLikeRefusal(m.content));
-            })
-          : body.messages.slice(1);
+        let hist = body.messages.slice(1);
+        if (window.__xjPrefill) hist = hist.slice(0, -1);
+        if (repair) hist = hist.filter(function (m) {
+          return !(m.role === 'assistant' && typeof m.content === 'string' && m.content.trim() && looksLikeRefusal(m.content));
+        });
         const ac2 = new AbortController();
         const timer2 = setTimeout(() => ac2.abort(), 180000);
         try {
@@ -2616,6 +2625,16 @@ async function replyAs(p, participants, opt) {
       });
     } finally { clearTimeout(timer); }
     // 有些接口不接受中途出现的 system（深度注入会用），被拒就退回「贴最后」再来一次
+    if (!resp.ok && window.__xjPrefill && (resp.status === 400 || resp.status === 422)) {
+      // 有些接口不接受最后一条是 assistant：去掉再试一次
+      body.messages = body.messages.slice(0, -1);
+      window.__xjPrefill = false;
+      resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
+        body: JSON.stringify(body)
+      });
+    }
     if (!resp.ok && free && freeDepth > 0 && baseMsgs && (resp.status === 400 || resp.status === 422)) {
       body.messages = injectFree(baseMsgs, String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT, String(settings.freePrefill || '').trim(), 0);
       resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
