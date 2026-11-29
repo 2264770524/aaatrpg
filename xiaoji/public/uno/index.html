@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>UNO · 和小机打一局</title>
+<style>
+  :root{
+    --bg:#12141a; --panel:#1b1e26; --line:#2a2f3a; --text:#eef1f6; --sub:#8b93a5;
+    --red:#e5484d; --yellow:#f5c542; --green:#3fbf6f; --blue:#3f7ff5; --wild:#3a3f4b;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden}
+  .wrap{max-width:560px;margin:0 auto;padding:10px 12px 120px;min-height:100vh}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:6px 0 10px}
+  .top h1{font-size:16px;font-weight:600;margin:0}
+  .top .back{color:var(--sub);text-decoration:none;font-size:13px;border:1px solid var(--line);padding:6px 10px;border-radius:10px}
+  .seat{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:10px}
+  .avatar{width:34px;height:34px;border-radius:50%;background:#2b3040;display:flex;align-items:center;justify-content:center;font-size:18px}
+  .seat .nm{font-size:13px;font-weight:600}
+  .seat .cnt{font-size:12px;color:var(--sub)}
+  .seat .say{font-size:12px;color:var(--sub);margin-left:auto;max-width:52%;text-align:right}
+  .board{display:flex;align-items:center;justify-content:center;gap:18px;position:relative;padding:14px 0 6px}
+  .pile{width:76px;height:110px;border-radius:12px;position:relative}
+  .pile .b{position:absolute;inset:0;border-radius:12px;background:#232838;border:1px solid #333a4c}
+  .discard{width:84px;height:120px;position:relative}
+  .color-dot{position:absolute;right:-8px;top:-8px;width:18px;height:18px;border-radius:50%;border:2px solid #0d0f14}
+  .card{width:76px;height:110px;border-radius:12px;position:relative;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;user-select:none;box-shadow:0 4px 12px rgba(0,0,0,.35)}
+  .card .corner{position:absolute;top:4px;left:6px;font-size:12px}
+  .card .corner.br{top:auto;left:auto;right:6px;bottom:4px;transform:rotate(180deg)}
+  .card .big{font-size:30px;line-height:1}
+  .card .big.sm{font-size:16px}
+  .r{background:var(--red)} .y{background:var(--yellow);color:#2b2200} .g{background:var(--green)} .b{background:var(--blue)}
+  .w{background:#262a33;background-image:conic-gradient(from 0deg,var(--red),var(--yellow),var(--green),var(--blue),var(--red));color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+  .w .big{background:rgba(0,0,0,.35);padding:2px 8px;border-radius:8px}
+  .hand{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(to top,#12141a 60%,rgba(18,20,26,.85));padding:10px 10px 18px;border-top:1px solid var(--line)}
+  .hand .row{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 8px;scrollbar-width:none}
+  .hand .row::-webkit-scrollbar{display:none}
+  .hand .card{flex:0 0 auto;transition:transform .15s,box-shadow .15s}
+  .hand .card.up{transform:translateY(-8px);box-shadow:0 10px 18px rgba(0,0,0,.45)}
+  .hand .card.dim{opacity:.42}
+  .bar{display:flex;gap:8px;align-items:center;justify-content:center}
+  .btn{border:1px solid var(--line);background:#222633;color:var(--text);padding:9px 14px;border-radius:10px;font-size:13px}
+  .btn:disabled{opacity:.4}
+  .btn.primary{background:#2f5bd7;border-color:#2f5bd7}
+  .log{max-height:88px;overflow-y:auto;font-size:12px;color:var(--sub);margin-bottom:8px;background:#161922;border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+  .log.full{max-height:300px}
+  .log .lg{padding:3px 2px;border-bottom:1px dashed #232838}
+  .log .lg.me{color:#8ce0b0}
+  .log .lg.ai{color:#c3b0f5}
+  .cur{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--sub);margin:4px 0 6px}
+  .cur i{width:11px;height:11px;border-radius:3px;display:inline-block}
+  .mask{position:fixed;inset:0;background:rgba(6,8,12,.72);display:none;align-items:center;justify-content:center;z-index:9}
+  .mask.on{display:flex}
+  .sheet{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;width:86%;max-width:360px;text-align:center}
+  .sheet h3{margin:0 0 12px;font-size:15px}
+  .colors{display:flex;gap:10px;justify-content:center}
+  .swatch{width:60px;height:64px;border-radius:12px;border:2px solid transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:17px;font-weight:700;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.55);cursor:pointer}
+  .swatch .n{font-size:10px;font-weight:600;opacity:.9;text-shadow:none}
+  .swatch.y{color:#2b2200;text-shadow:none;border-color:#3a3316}
+  .swatch:active{transform:scale(.95)}
+  .rules{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:12.5px;line-height:1.75;color:#c6ccda;margin-top:10px}
+  .rules summary{cursor:pointer;font-weight:600;color:var(--text)}
+  .rules b{color:#fff}
+  .score{font-size:12px;color:var(--sub);margin-top:6px}
+  .toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#000a;color:#fff;font-size:12px;padding:8px 14px;border-radius:20px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
+  .toast.on{opacity:1}
+  @keyframes fromMe{0%{transform:translateY(38px) scale(.82);opacity:.3}100%{transform:none;opacity:1}}
+  @keyframes fromAI{0%{transform:translateY(-38px) scale(.82);opacity:.3}100%{transform:none;opacity:1}}
+  .discard .card.by-me{animation:fromMe .28s cubic-bezier(.2,.8,.3,1)}
+  .discard .card.by-ai{animation:fromAI .28s cubic-bezier(.2,.8,.3,1)}
+  .discard .card.by-none{animation:cardIn .2s ease-out}
+  @keyframes cardIn{0%{transform:scale(.72) rotate(-10deg);opacity:.35}100%{transform:scale(1) rotate(0);opacity:1}}
+  .who-tag{position:absolute;left:50%;top:-15px;transform:translateX(-50%);font-size:11px;padding:2px 9px;border-radius:9px;white-space:nowrap;letter-spacing:.5px}
+  .who-tag.me{background:#1f4d38;color:#8ce0b0}
+  .who-tag.ai{background:#2e2547;color:#c3b0f5}
+  .who-tag.none{background:#262a33;color:#8b93a5}
+  .hand .card.last{box-shadow:0 0 0 2px #ff5b5b,0 8px 16px rgba(0,0,0,.45)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>UNO</h1>
+    <a class="back" href="../">← 回聊天</a>
+  </div>
+
+  <div class="seat">
+    <div class="avatar">🤖</div>
+    <div>
+      <div class="nm">小机</div>
+      <div class="cnt" id="ai-cnt">7 张</div>
+    </div>
+    <div class="say" id="ai-say">在洗牌。</div>
+  </div>
+
+  <div class="board">
+    <div class="pile" id="deck" style="cursor:pointer">
+      <div class="b"></div><div class="b" style="transform:translate(3px,-3px)"></div>
+    </div>
+    <div class="discard" id="discard"></div>
+  </div>
+  <div class="cur" id="cur"></div>
+  <div style="text-align:center;font-size:12px;color:var(--sub)" id="hint">点牌出牌，没牌就点牌堆摸一张</div>
+
+  <div class="log" id="log"></div>
+
+  <div class="rules">
+    <details>
+      <summary>规则（两人局）</summary>
+      <p><b>目标</b>：先把手里 7 张牌打完。</p>
+      <p><b>出牌</b>：颜色相同，或数字/功能相同，就能出。黑牌（变色、+4）任何时候都能出。</p>
+      <p><b>摸牌</b>：手里没有能出的，点牌堆摸一张；摸到能出的可以立刻打出，否则跳过一次。</p>
+      <p><b>功能牌</b>：跳过 = 对方本次不出；反转 = 两人局里等同跳过；+2 = 对方摸两张并不出；+4 = 你先指定颜色，对方摸四张并不出。</p>
+      <p><b>变色</b>：出黑牌后由出牌的人指定接下来是什么颜色。</p>
+      <p><b>罚牌可以叠</b>：桌上压着 +2 时，手里有 +2 或 +4 就能接着叠，张数往上加（+4 能压 +2）。叠不上就点「认罚」，一次摸掉累计的张数，并跳过这一轮。</p>
+      <p><b>胜负</b>：谁先出完谁赢，比分记在页面里，可随时重开。</p>
+    </details>
+    <div class="score" id="score"></div>
+  </div>
+</div>
+
+<div class="hand">
+  <div class="row" id="my-hand"></div>
+  <div class="bar">
+    <button class="btn" id="btn-draw">摸一张</button>
+    <button class="btn" id="btn-log">记录</button>
+    <button class="btn primary" id="btn-new">再来一局</button>
+  </div>
+</div>
+
+<div class="mask" id="mask">
+  <div class="sheet">
+    <h3 id="sheet-title">选一个颜色</h3>
+    <div class="colors" id="colors"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  const COLORS = ['r','y','g','b'];
+  const CN = { r:'红', y:'黄', g:'绿', b:'蓝' };
+  const ACTIONS = ['skip','rev','d2'];
+  const ACT_CN = { skip:'跳过', rev:'反转', d2:'+2', wild:'变色', wild4:'+4' };
+
+  let S = null;             // 局面
+  let pendingWild = null;   // 等待选色的牌
+  let aiBusy = false;
+
+  const $ = id => document.getElementById(id);
+  const el = (tag, cls, txt) => { const d = document.createElement(tag); if (cls) d.className = cls; if (txt != null) d.textContent = txt; return d; };
+  const rand = n => Math.floor(Math.random() * n);
+  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = rand(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+  function makeDeck(){
+    const d = [];
+    for (const c of COLORS){
+      d.push({c, v:'0'});
+      for (let n = 1; n <= 9; n++) { d.push({c, v:String(n)}); d.push({c, v:String(n)}); }
+      for (const a of ACTIONS) { d.push({c, v:a}); d.push({c, v:a}); }
+    }
+    for (let i = 0; i < 4; i++){ d.push({c:'w', v:'wild'}); d.push({c:'w', v:'wild4'}); }
+    return d;
+  }
+
+  function canPlay(card){
+    const top = S.pile[S.pile.length - 1];
+    // 被罚状态：只能叠罚牌，别的都不能出
+    if (S.pendingDraw > 0){
+      if (card.v === 'd2') return top.v === 'd2';
+      if (card.v === 'wild4') return true;      // +4 能压 +2，也能压 +4
+      return false;
+    }
+    if (card.c === 'w') return true;
+    if (card.c === S.color) return true;
+    return card.v === top.v;
+  }
+
+  function label(card){
+    if (card.c === 'w') return ACT_CN[card.v];
+    if (ACT_CN[card.v]) return ACT_CN[card.v];
+    return card.v;
+  }
+
+  function cardEl(card, small){
+    const d = el('div', 'card ' + (card.c === 'w' ? 'w' : card.c));
+    d.appendChild(el('span','corner', label(card)));
+    const big = el('span','big' + (String(label(card)).length > 2 ? ' sm' : ''), label(card));
+    d.appendChild(big);
+    d.appendChild(el('span','corner br', label(card)));
+    return d;
+  }
+
+  function log(t, who){ const L = $('log'); const d = el('div', 'lg' + (who ? ' ' + who : ''), t); L.appendChild(d); L.scrollTop = L.scrollHeight; }
+
+  function toast(t){ const x = $('toast'); x.textContent = t; x.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => x.classList.remove('on'), 1400); }
+
+  function say(t){ $('ai-say').textContent = t; }
+
+  function start(){
+    const deck = shuffle(makeDeck());
+    // 起始牌不能是功能牌或黑牌
+    let top, skipped = [];
+    do { top = deck.pop(); if (top.c === 'w' || ACT_CN[top.v]) skipped.push(top); } while (top.c === 'w' || ACT_CN[top.v]);
+    if (skipped.length) { deck.push(...skipped); shuffle(deck); }
+    S = {
+      me: deck.splice(0, 7),
+      ai: deck.splice(0, 7),
+      deck,
+      pile: [top],
+      color: top.c,
+      turn: 'me',
+      over: false,
+      drewThisTurn: false,
+      pendingDraw: 0,     // 桌上压着的罚牌张数
+      lastBy: null        // 上一张牌谁出的
+    };
+    pendingWild = null;
+    $('log').innerHTML = '';
+    $('log').classList.remove('full');
+    $('btn-log').textContent = '展开记录';
+    log('分好牌了。');
+    say('你先。');
+    render();
+  }
+
+  function reshuffleIfNeeded(){
+    if (S.deck.length) return;
+    const top = S.pile.pop();
+    S.deck = shuffle(S.pile);
+    S.pile = [top];
+  }
+
+  function drawCards(who, n){
+    const target = who === 'me' ? S.me : S.ai;
+    for (let i = 0; i < n; i++){
+      reshuffleIfNeeded();
+      if (!S.deck.length) break;
+      target.push(S.deck.pop());
+    }
+  }
+
+  function nextTurn(){
+    S.drewThisTurn = false;
+    if (S.turn === 'ai') { render(); setTimeout(aiTurn, 900); }
+    else { render(); }
+  }
+
+  /* 出牌：返回 true 表示游戏结束 */
+  function play(who, idx, chosenColor){
+    const hand = who === 'me' ? S.me : S.ai;
+    const card = hand[idx];
+    if (!card) return false;
+    S.pile.push(card);
+    hand.splice(idx, 1);
+    S.lastBy = who;
+    if (card.c === 'w') S.color = chosenColor || COLORS[rand(4)];
+    else S.color = card.c;
+    const name = who === 'me' ? '你' : '小机';
+    const otherName = who === 'me' ? '小机' : '你';
+
+    if (card.v === 'd2' || card.v === 'wild4'){
+      S.pendingDraw = (S.pendingDraw || 0) + (card.v === 'd2' ? 2 : 4);
+      log(name + '出了 ' + label(card) + '，桌上压着 +' + S.pendingDraw + '，' + otherName + '要么叠、要么认罚。', who);
+      S.turn = who === 'me' ? 'ai' : 'me';     // 轮到对方表态
+    } else if (card.v === 'skip' || card.v === 'rev'){
+      log(name + '出了 ' + label(card) + '，' + otherName + '跳过一次。', who);
+      S.turn = who;
+    } else {
+      log(name + '出了 ' + label(card) + '。', who);
+      S.turn = who === 'me' ? 'ai' : 'me';
+    }
+
+    if (hand.length === 0){
+      // 最后一张是罚牌，对手照旧得吃
+      if (S.pendingDraw > 0){
+        const other = who === 'me' ? 'ai' : 'me';
+        drawCards(other, S.pendingDraw);
+        log((other === 'me' ? '你' : '小机') + '替罚摸了 ' + S.pendingDraw + ' 张。', other);
+        S.pendingDraw = 0;
+      }
+      finish(who); return true;
+    }
+    if (hand.length === 1){
+      if (who === 'me') toast('就剩一张了，喊 UNO！');
+      else say('我就剩一张了。');
+    }
+    return false;
+  }
+
+  /* 认罚：摸掉桌上累计的张数，跳过这一轮 */
+  function acceptPenalty(who){
+    const n = S.pendingDraw || 0;
+    if (!n) return;
+    drawCards(who, n);
+    S.pendingDraw = 0;
+    log((who === 'me' ? '你' : '小机') + '认罚，摸了 ' + n + ' 张，跳过这一轮。', who);
+    if (who === 'ai') say('叠不上，我认了。');
+    else toast('你认罚摸了 ' + n + ' 张');
+    S.turn = who === 'me' ? 'ai' : 'me';
+    nextTurn();
+  }
+
+  function finish(winner){
+    S.over = true;
+    const key = 'xj_uno_score';
+    let sc = { me: 0, ai: 0 };
+    try { sc = JSON.parse(localStorage.getItem(key) || '{}'); } catch(e){}
+    if (!sc.me && sc.me !== 0) sc = { me: 0, ai: 0 };
+    sc[winner] = (Number(sc[winner]) || 0) + 1;
+    try { localStorage.setItem(key, JSON.stringify(sc)); } catch(e){}
+    toast(winner === 'me' ? '你赢了' : '小机赢了');
+    say(winner === 'me' ? '……算你厉害。' : '还是我。');
+    log(winner === 'me' ? '你出完了，赢了。' : '小机出完了，它赢了。');
+    render();
+  }
+
+  /* 小机出牌策略：保住颜色连续性、留黑牌垫底、对手快赢时先出功能牌 */
+  function aiPick(){
+    const playable = S.ai.map((c, i) => i).filter(i => canPlay(S.ai[i]));
+    if (!playable.length) return -1;
+    const danger = S.me.length <= 2;
+    let best = playable[0], bestScore = -1e9;
+    playable.forEach(i => {
+      const c = S.ai[i];
+      let s = 0;
+      if (c.v === 'wild4') s -= 26;
+      else if (c.v === 'wild') s -= 18;
+      else if (c.v === 'd2' || c.v === 'skip') s += danger ? 15 : 4;
+      else if (c.v === 'rev') s += danger ? 6 : 1;
+      else {
+        const same = S.ai.filter(x => x.v === c.v).length;
+        s += same > 1 ? 1 : 3;                       // 同数字留一张，以后好接
+        const leftSameColor = S.ai.filter((x, xi) => xi !== i && x.c === c.c).length;
+        s += leftSameColor * 1.6;                    // 出完还能留在同色里，最舒服
+        if (leftSameColor === 0) s -= 2.5;           // 出掉这张就断色
+      }
+      if (danger && (c.v === 'd2' || c.v === 'wild4')) s += 8;
+      if (!danger && c.v === 'wild4' && S.ai.length <= 3) s += 6;  // 手上快空了，+4 就该用了
+      if (S.pendingDraw > 0) s = 100;                 // 被罚时能叠就叠
+      if (s > bestScore){ bestScore = s; best = i; }
+    });
+    return best;
+  }
+
+  function aiTurn(){
+    if (!S || S.over || S.turn !== 'ai') return;
+    const playable = S.ai.map((c, i) => i).filter(i => canPlay(S.ai[i]));
+
+    if (S.pendingDraw > 0){
+      if (playable.length){ doPlayAI(aiPick()); }
+      else { say('叠不上，我认了。'); acceptPenalty('ai'); }
+      return;
+    }
+    if (!playable.length){
+      const before = S.ai.length;
+      drawCards('ai', 1);
+      const got = S.ai.length > before;
+      if (got && canPlay(S.ai[S.ai.length - 1])){
+        say('摸了张能出的。');
+        doPlayAI(S.ai.length - 1);
+      } else {
+        log('小机摸了一张，过。', 'ai');
+        S.turn = 'me';
+        nextTurn();
+      }
+      return;
+    }
+    doPlayAI(aiPick());
+  }
+
+  function doPlayAI(idx){
+    const card = S.ai[idx];
+    const chosen = card.c === 'w' ? bestColorForAI() : null;
+    const over = play('ai', idx, chosen);
+    if (card.c === 'w') log('小机指定了' + CN[S.color] + '色。', 'ai');
+    if (card.v === 'wild') say('换个' + CN[S.color] + '。');
+    else if (card.v === 'd2') say('给你两张。');
+    else if (card.v === 'wild4') say('四张，拿着。');
+    else if (card.v === 'skip') say('跳过你。');
+    else if (rand(3) === 0) say(['嗯。','这张。','接着。','喏。'][rand(4)]);
+    if (over) { render(); return; }
+    if (S.turn === 'me') { nextTurn(); return; }
+    render();
+    setTimeout(aiTurn, 700);      // 跳过/罚牌之后还是它，得让它接着动
+  }
+
+  function bestColorForAI(){
+    const sc = { r:0, y:0, g:0, b:0 };
+    S.ai.forEach(c => {
+      if (c.c === 'w') return;
+      sc[c.c] += (c.v === 'd2' || c.v === 'skip') ? 2.2 : 1;   // 有功能牌的颜色更值得留
+    });
+    return COLORS.slice().sort((a, b) => sc[b] - sc[a])[0];
+  }
+
+  /* 玩家操作 */
+  function tryPlay(idx){
+    if (!S || S.over || S.turn !== 'me' || aiBusy) return;
+    const card = S.me[idx];
+    if (!canPlay(card)) {
+      if (S.pendingDraw > 0) toast('桌上压着 +' + S.pendingDraw + '：只能叠 +2/+4，或者点「认罚」');
+      else toast('这张不能出：颜色和数字都对不上');
+      return;
+    }
+    if (card.c === 'w'){ openWild(idx); return; }
+    const over = play('me', idx, null);
+    if (!over && S.turn === 'ai') nextTurn(); else render();
+  }
+
+  function openWild(idx){
+    pendingWild = idx;
+    [...$('colors').children].forEach((box, k) => {
+      const n = S.me.filter(x => x.c === COLORS[k]).length;
+      box.querySelector('.n').textContent = n ? n + ' 张' : '没有';
+    });
+    $('mask').classList.add('on');
+    $('sheet-title').textContent = '这张变色牌，你要指定什么颜色？';
+  }
+
+  function chooseColor(c){
+    if (pendingWild == null) return;
+    const idx = pendingWild; pendingWild = null;
+    $('mask').classList.remove('on');
+    const over = play('me', idx, c);
+    log('你指定了' + CN[c] + '色。', 'me');
+    if (!over && S.turn === 'ai') nextTurn(); else render();
+  }
+
+  function myDraw(){
+    if (!S || S.over || S.turn !== 'me' || aiBusy) return;
+    if (S.pendingDraw > 0){ acceptPenalty('me'); return; }
+    if (S.drewThisTurn){ S.turn = 'ai'; nextTurn(); return; }
+    reshuffleIfNeeded();
+    if (!S.deck.length){ toast('牌堆空了'); return; }
+    const c = S.deck.pop();
+    S.me.push(c);
+    S.drewThisTurn = true;
+    log('你摸了一张。');
+    render();
+    if (canPlay(c)) toast('摸到能出的了，点它打出去；不想出就再点一次「摸一张」结束这轮');
+    else { toast('没牌可出，轮到小机'); setTimeout(() => { S.turn = 'ai'; nextTurn(); }, 700); }
+  }
+
+  function render(){
+    const handBox = $('my-hand');
+    handBox.innerHTML = '';
+    if (!S) return;
+    S.me.forEach((c, i) => {
+      const d = cardEl(c);
+      if (!canPlay(c)) d.classList.add('dim');
+      if (S.turn === 'me' && !S.over) d.classList.add('up');
+      if (S.me.length === 1) d.classList.add('last');
+      d.onclick = () => tryPlay(i);
+      handBox.appendChild(d);
+    });
+    const disc = $('discard');
+    disc.className = 'discard';
+    disc.innerHTML = '';
+    const top = S.pile[S.pile.length - 1];
+    const e = cardEl(top); e.style.width = '84px'; e.style.height = '120px';
+    e.classList.add('by-' + (S.lastBy || 'none'));
+    const dot = el('div','color-dot'); dot.style.background = 'var(--' + S.color + ')';
+    e.appendChild(dot);
+    disc.appendChild(e);
+    disc.appendChild(el('div', 'who-tag ' + (S.lastBy || 'none'),
+      S.lastBy === 'ai' ? '小机出的' : S.lastBy === 'me' ? '你出的' : '开局'));
+
+    $('cur').innerHTML = '当前色 <i style="background:var(--' + S.color + ')"></i><b>' + CN[S.color] + '</b>' +
+      (S.pendingDraw > 0 ? '　<span style="color:#ff8a8a;font-weight:700">待罚 +' + S.pendingDraw + '</span>' : '');
+
+    $('ai-cnt').textContent = S.ai.length + ' 张';
+    $('deck').style.opacity = S.deck.length ? '1' : '.4';
+    const sc = (() => { try { return JSON.parse(localStorage.getItem('xj_uno_score') || '{"me":0,"ai":0}'); } catch(e){ return {me:0,ai:0}; } })();
+    $('score').textContent = '你赢 ' + (sc.me || 0) + ' 局 · 小机赢 ' + (sc.ai || 0) + ' 局';
+
+    const dBtn = $('btn-draw');
+    if (S.pendingDraw > 0 && S.turn === 'me' && !S.over) dBtn.textContent = '认罚摸 ' + S.pendingDraw + ' 张';
+    else dBtn.textContent = '摸一张';
+    dBtn.disabled = S.over || S.turn !== 'me';
+
+    let h;
+    if (S.over) h = '这局结束了，点「再来一局」';
+    else if (S.pendingDraw > 0 && S.turn === 'me') h = '桌上压着 +' + S.pendingDraw + '：能叠就叠，不想叠点「认罚」';
+    else if (S.pendingDraw > 0) h = '小机在决定叠不叠（+' + S.pendingDraw + '）…';
+    else if (S.turn === 'me') h = S.drewThisTurn ? '摸到能出的就点它，不想出再点一次「摸一张」' : '轮到你了';
+    else h = '小机在想…';
+    $('hint').textContent = h;
+  }
+
+  /* 事件绑定 */
+  $('deck').onclick = myDraw;
+  $('btn-draw').onclick = myDraw;
+  $('btn-new').onclick = () => { start(); };
+  $('btn-log').onclick = () => {
+    const on = $('log').classList.toggle('full');
+    $('btn-log').textContent = on ? '收起记录' : '展开记录';
+  };
+  $('mask').onclick = e => { if (e.target.id === 'mask'){ pendingWild = null; $('mask').classList.remove('on'); } };
+  COLORS.forEach(c => {
+    const s = el('div','swatch ' + c, CN[c]);
+    s.style.background = 'var(--' + c + ')';
+    s.appendChild(el('div','n',''));
+    s.onclick = () => chooseColor(c);
+    $('colors').appendChild(s);
+  });
+
+  start();
+
+  window.__uno = { get S(){ return S; }, start, tryPlay, myDraw, aiTurn, aiPick, canPlay, makeDeck, chooseColor, doPlayAI, openWild, acceptPenalty, render };
+})();
+</script>
+</body>
+</html>

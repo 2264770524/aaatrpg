@@ -1,0 +1,16 @@
+name = "xiaoji"
+compatibility_date = "2026-11-25"
+main = "worker.js"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[[kv_namespaces]]
+binding = "XJ_KV"
+id = "4b6925b95f494d67a3878d041c92b746"
+
+[triggers]
+crons = ["* * * * *"]
