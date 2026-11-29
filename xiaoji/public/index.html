@@ -1264,7 +1264,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-26';
+const XJ_BUILD = '2026-11-30-27';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4963,6 +4963,7 @@ $('cfg-push-on').onclick = async () => {
     }
     const r = await fetch('/api/push/subscribe', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ subscription: sub.toJSON() }) });
     const j = await r.json().catch(function () { return {}; });
+    if (r.status === 401) throw new Error('Worker 开了口令校验：先到设置里把「站点口令」填成 APP_TOKEN 那个值（新手机上是空的）');
     if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
     toast('通知开了（这台设备已登记）');
     pushUpdateNote();
@@ -4973,6 +4974,7 @@ $('cfg-push-test').onclick = async () => {
   try {
     const r = await fetch('/api/push/send', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ title: '小机', body: '这是一条测试推送，收到了就说明通了。' }) });
     const j = await r.json().catch(function () { return {}; });
+    if (r.status === 401) throw new Error('站点口令不对：设置里填的「站点口令」要和 Worker 的 APP_TOKEN 一致');
     if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
     toast('推送发出去了，看看通知栏');
   } catch (e) { toast('推送失败：' + (e.message || e)); }
