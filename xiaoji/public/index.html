@@ -1237,7 +1237,11 @@ function freeTrim(sys) {
 function expandMacros(text, userName, charName) {
   let t = String(text || '');
   const vars = {};
-  t = t.replace(/\{\{setvar::([^:}]+)::([\s\S]*?)\}\}/g, (m, k, v) => { vars[String(k).trim()] = v; return ''; });
+  // 有些预设把正文整段包在 {{setvar::key::<tag>正文</tag>}} 里：值原样放出来，短值当开关丢掉
+  t = t.replace(/\{\{setvar::([^:}]+)::([\s\S]*?)\}\}/g, (m, k, v) => {
+    vars[String(k).trim()] = v;
+    return String(v).trim().length >= 6 ? v : '';
+  });
   t = t.replace(/\{\{getvar::([^:}]+)\}\}/g, (m, k) => (String(k).trim() in vars ? vars[String(k).trim()] : ''));
   t = t.replace(/\{\{random::([\s\S]*?)\}\}/g, (m, body) => {
     const arr = String(body).split('::').filter(x => x.length);
