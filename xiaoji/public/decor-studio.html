@@ -38,6 +38,12 @@
   <button class="primary" id="gen">生成 2 件</button>
 </div>
 
+<div id="err" style="display:none;margin:0 0 12px;padding:10px 12px;border-radius:10px;
+  background:#fff1f0;border:1px solid #ffccc7;color:#a8071a;font-size:12.5px;line-height:1.6"></div>
+
+<div class="sec">模板（生成时会参照这几件）</div>
+<div class="grid" id="tpl"></div>
+
 <div class="sec" id="rej-title" style="display:none">这批被丢掉的</div>
 <div id="rej"></div>
 
@@ -59,7 +65,7 @@ function h(extra) {
   return o;
 }
 function svgUrl(svg) {
-  return 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg || ''));
 }
 function card(it, live) {
   const d = document.createElement('div');
@@ -82,17 +88,26 @@ function card(it, live) {
   }
   return d;
 }
+function showErr(msg) {
+  const e = $('err');
+  if (!msg) { e.style.display = 'none'; e.textContent = ''; return; }
+  e.style.display = 'block'; e.textContent = msg;
+}
 async function load() {
   try {
     const r = await fetch('/api/deco?action=list');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
+    if (!j || j.ok === false) throw new Error((j && j.error) || '读不到列表');
+    $('tpl').innerHTML = '';
+    (j.templates || []).forEach(it => $('tpl').appendChild(card(it, false)));
     $('pending').innerHTML = '';
     $('shop').innerHTML = '';
     (j.pending || []).forEach(it => $('pending').appendChild(card(it, true)));
     (j.shop || []).forEach(it => $('shop').appendChild(card(it, false)));
     if (!(j.pending || []).length) $('pending').innerHTML = '<div class="empty">还没有待审的</div>';
     if (!(j.shop || []).length) $('shop').innerHTML = '<div class="empty">货架还是空的</div>';
-  } catch (e) { console.warn(e); }
+  } catch (e) { showErr('读不到家具列表：' + (e.message || e) + '（本地打开时没有 Worker 是正常的，部署后才有）'); }
 }
 async function decide(id, decision, node) {
   const r = await fetch('/api/deco?action=decide', { method: 'POST', headers: h(), body: JSON.stringify({ id, decision }) });
@@ -105,13 +120,14 @@ $('gen').onclick = async () => {
     const r = await fetch('/api/deco?action=generate', { method: 'POST', headers: h(), body: JSON.stringify({ count: 2 }) });
     const j = await r.json();
     if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    showErr('');
     const rej = j.rejected || [];
     $('rej-title').style.display = rej.length ? 'block' : 'none';
     $('rej').innerHTML = rej.length
       ? '<p class="sub">' + rej.map(x => x.name + '：' + x.why).join('<br>') + '</p>'
       : '';
     load();
-  } catch (e) { alert('生成失败：' + (e.message || e)); }
+  } catch (e) { showErr('生成失败：' + (e.message || e) + '\n常见原因：Worker 没配模型（网页设置里保存一次会同步到云端）、APP_TOKEN 没填、模型没按 JSON 输出。'); }
   finally { $('gen').disabled = false; $('gen').textContent = '生成 2 件'; }
 };
 load();

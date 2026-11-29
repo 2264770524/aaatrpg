@@ -721,6 +721,16 @@ async function backupApi(request, env) {
    校验不过的直接丢弃，不让它有机会出现在页面上。
 */
 const DECO_SLOT = ['floor', 'wall', 'desk', 'rug', 'window', 'shelf'];
+/* 手绘风模板：给模型当参照，也当兜底展示 */
+const DECO_TEMPLATES = [
+  { name: '暖光台灯', slot: 'desk', price: 120,
+    svg: '<svg viewBox="0 0 100 100"><rect x="46" y="60" width="8" height="26" rx="3" fill="#6b5b4b"/><ellipse cx="50" cy="88" rx="18" ry="5" fill="#6b5b4b"/><path d="M32 58 L50 26 L68 58 Z" fill="#f2c46d"/><path d="M32 58 L68 58" stroke="#c99a4a" stroke-width="2" stroke-linecap="round"/></svg>' },
+  { name: '窗边盆栽', slot: 'floor', price: 90,
+    svg: '<svg viewBox="0 0 100 100"><path d="M36 62 H64 L60 88 H40 Z" fill="#c96f4a"/><path d="M50 62 C50 46 38 40 32 30 C46 34 50 44 50 54" fill="#6fae5a"/><path d="M50 62 C50 46 62 38 70 30 C56 32 50 44 50 54" fill="#82c56b"/><circle cx="50" cy="30" r="4" fill="#a8d98e"/></svg>' },
+  { name: '小书架', slot: 'shelf', price: 200,
+    svg: '<svg viewBox="0 0 100 100"><rect x="18" y="30" width="64" height="52" rx="4" fill="#b98b5e"/><rect x="18" y="52" width="64" height="4" fill="#8d6744"/><rect x="24" y="36" width="8" height="14" fill="#7aa6c2"/><rect x="34" y="34" width="7" height="16" fill="#d08a6a"/><rect x="43" y="38" width="9" height="12" fill="#9bb87a"/><rect x="24" y="58" width="9" height="18" fill="#c7a06a"/><rect x="35" y="60" width="7" height="16" fill="#8aa2c4"/></svg>' }
+];
+
 const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小家具/摆件，用 SVG 画。
 硬性要求：
 - 输出严格 JSON 数组，不要任何解释、不要 markdown 代码块
@@ -743,7 +753,8 @@ function decoSanitize(svg) {
   if (elems === 0) return { ok: false, why: '没有任何图元' };
   if (elems > 200) return { ok: false, why: '图元太多' };
   if (/<text/i.test(s)) return { ok: false, why: '不要文字' };
-  return { ok: true, elems };
+  // <img> 里显示要求是独立 SVG，缺 xmlns 有些浏览器会当乱码
+  return { ok: true, elems, svg: /xmlns=/.test(s) ? s : s.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"') };
 }
 
 async function decoGenerate(env, count) {
@@ -757,7 +768,8 @@ async function decoGenerate(env, count) {
       model: cfg.model, temperature: 0.9,
       messages: [
         { role: 'system', content: DECO_PROMPT.replace('N', String(n)) },
-        { role: 'user', content: '生成 ' + n + ' 件，风格统一，适合放在手绘小房间里。' }
+        { role: 'user', content: '参考这三件的画法（线条、圆角、配色），再生成 ' + n + ' 件新的，不要照抄：\n'
+          + DECO_TEMPLATES.map(t => t.name + '：' + t.svg).join('\n') }
       ]
     })
   });
@@ -773,12 +785,13 @@ async function decoGenerate(env, count) {
   arr.slice(0, 6).forEach((it, i) => {
     const chk = decoSanitize(it && it.svg);
     if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
+    const svgOut = chk.svg || it.svg;
     passed.push({
       id: 'deco-' + now.toString(36) + '-' + i,
       name: String((it && it.name) || '摆件').slice(0, 12),
       slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : 'floor',
       price: Math.max(30, Math.min(600, Number(it && it.price) || 120)),
-      svg: String(it.svg).slice(0, 20000),
+      svg: String(svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(),
       state: 'pending'
     });
@@ -800,7 +813,12 @@ async function decoApi(request, env, url) {
   const action = url.searchParams.get('action') || '';
   if (action === 'list') {
     const list = await readDeco(env);
-    return json({ ok: true, pending: list.filter(x => x.state === 'pending'), shop: list.filter(x => x.state === 'shop') }, 200, request);
+    return json({
+      ok: true,
+      templates: DECO_TEMPLATES,
+      pending: list.filter(x => x.state === 'pending'),
+      shop: list.filter(x => x.state === 'shop')
+    }, 200, request);
   }
   if (!authOk(request, env)) return json({ ok: false, error: '口令不对' }, 401, request);
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
