@@ -681,11 +681,14 @@
     </div>
     <div id="msg-list"></div>
     <div class="chat-input-wrap">
+      <div class="preview-bar" id="file-preview-bar"><span id="file-preview-name" style="flex:1;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><button class="rm" id="file-preview-rm" title="移除">✕</button></div>
       <div class="preview-bar" id="preview-bar">
         <img id="preview-img" alt="待发送图片">
         <button class="rm" id="preview-rm" title="移除">✕</button>
       </div>
       <div class="chat-input-bar">
+        <button class="icon-btn" id="file-btn" title="发文件给小机">📎</button>
+        <input id="file-input" type="file" accept=".txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.yml,.yaml,.xml,.ini,.conf,text/*" style="display:none">
         <button class="icon-btn" id="img-btn" title="发图片">🖼️</button>
         <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
         <button class="send-btn" id="send-btn">↑</button>
@@ -1250,7 +1253,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-8';
+const XJ_BUILD = '2026-11-30-9';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1810,7 +1813,12 @@ async function buildHistoryFor(p, tailHint) {
       const keepUrls = keepImg.has(i) ? (keepData.get(i) || []) : [];
       // 图片放在最前，模型更不容易忽略
       keepUrls.forEach(u => parts.push({ type: 'image_url', image_url: { url: u } }));
-      const body = stamp + '主人：' + t + (all.length && !keepUrls.length ? ' [图片]' : '') + (keepUrls.length ? '\n（这张图是主人刚发的，请结合图片回答）' : '');
+      let body = stamp + '主人：' + t + (all.length && !keepUrls.length ? ' [图片]' : '') + (keepUrls.length ? '\n（这张图是主人刚发的，请结合图片回答）' : '');
+      const att = m.attach;
+      if (att && att.text) {
+        body += '\n\n【主人发来的文件：' + att.name + '】\n' + String(att.text).slice(0, 8000)
+          + (String(att.text).length > 8000 ? '\n（后面省略）' : '');
+      }
       parts.push({ type: 'text', text: body });
       return { role: 'user', parts };
     }
@@ -1958,6 +1966,11 @@ function msgHtml(m) {
   if (imgs.length) inner += imgs.map(u => `<img class="msg-img" data-ref="${escapeHtml(u)}" alt="图片">`).join('');
   if (text.trim()) inner += renderRichText(text);
   if (m.file) inner += fileCardHtml(m.file);
+  if (m.attach) {
+    const kb = Math.max(1, Math.round((Number(m.attach.size) || 0) / 1024));
+    inner += '<div class="file-card"><span class="fc-ico">📎</span><span class="fc-name">'
+      + escapeHtml(m.attach.name || 'file') + '</span><span class="fc-size">' + kb + ' KB</span></div>';
+  }
   if (!inner) inner = '<div>（空消息）</div>';
   const spk = speakerOf(m);
   const avatar = `<div class="avatar">${avatarHTML(spk.avatar)}</div>`;
@@ -2230,6 +2243,7 @@ async function acceptOffer(mid) {
 
 /* ================= 待发送图片 ================= */
 let pendingImage = null; // dataURL
+let pendingFile = null;  // { name, size, text }
 function renderPreview() {
   const bar = $('preview-bar');
   if (pendingImage) {
@@ -2259,6 +2273,26 @@ function compressImage(file) {
     reader.readAsDataURL(file);
   });
 }
+$('file-btn').onclick = () => $('file-input').click();
+$('file-input').onchange = async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!f) return;
+  if (f.size > 400 * 1024) return toast('文件太大了（超过 400KB），先切小一点');
+  try {
+    const raw = await f.text();
+    if (raw.indexOf('\u0000') >= 0) return toast('这是二进制文件，只收文本');
+    pendingFile = { name: f.name, size: f.size, text: raw.slice(0, 20000) };
+    $('file-preview-name').textContent = '📎 ' + f.name + ' · ' + Math.max(1, Math.round(f.size / 1024)) + ' KB'
+      + (raw.length > 20000 ? '（只读前 2 万字）' : '');
+    $('file-preview-bar').classList.add('show');
+  } catch (e) { toast('这个文件读不了'); }
+};
+$('file-preview-rm').onclick = () => {
+  pendingFile = null;
+  $('file-preview-bar').classList.remove('show');
+  $('file-preview-name').textContent = '';
+};
 $('img-btn').onclick = () => $('img-file').click();
 $('img-file').onchange = async e => {
   const f = e.target.files[0];
@@ -3090,7 +3124,7 @@ async function send(opt) {
   const input = $('input');
   const fromRoom = !!(opt && opt.room);
   const text = (opt && typeof opt.text === 'string' ? opt.text : input.value).trim();
-  if (!text && !pendingImage) return;
+  if (!text && !pendingImage && !pendingFile) return;
   if (!settings.base || !settings.key || !settings.model) {
     toast('请先在「设置」里填好 API 地址、Key 和模型');
     switchView('set-view');
@@ -3105,7 +3139,9 @@ async function send(opt) {
   } else {
     content = text;
   }
-  messages.push({ role: 'user', content, mid: uid('msg'), ts: new Date().toISOString(), synced: false });
+  const msgObj = { role: 'user', content, mid: uid('msg'), ts: new Date().toISOString(), synced: false };
+  if (pendingFile) msgObj.attach = { name: pendingFile.name, size: pendingFile.size, text: pendingFile.text };
+  messages.push(msgObj);
   // 私密会话里什么都不留：不自动记账、不动情绪、不记饮食
   if (Secret.on) {
     // 什么都不做
@@ -3125,6 +3161,7 @@ async function send(opt) {
   }
   }
   pendingImage = null; renderPreview();
+  if (pendingFile) { pendingFile = null; $('file-preview-bar').classList.remove('show'); $('file-preview-name').textContent = ''; }
   if (!fromRoom) input.value = '';
   renderMessages();
   saveAll();
