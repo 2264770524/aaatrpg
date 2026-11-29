@@ -4,6 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>小机</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#4c6ef5">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="小机">
 <style>
   :root {
     --bg: #f4f5f7;
@@ -646,6 +651,13 @@
 .more-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .more-grid button { padding: 12px 4px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg);
   font-size: 12.5px; color: inherit; }
+.search-row { padding: 9px 2px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.search-row .sr-top { font-size: 11.5px; color: var(--text-sub); margin-bottom: 3px; }
+.search-row .sr-tx { font-size: 13px; line-height: 1.55; overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.search-row .sr-tx em { background: rgba(120,160,255,.28); font-style: normal; border-radius: 3px; }
+.msg.flash { animation: msgflash 1.1s ease; }
+@keyframes msgflash { 0%,100% { background: transparent; } 30% { background: rgba(120,160,255,.16); } }
 .file-card { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 9px 12px;
   border-radius: 10px; border: 1px solid rgba(120,160,255,.35); background: rgba(120,160,255,.10);
   text-decoration: none; color: inherit; }
@@ -671,6 +683,7 @@
     </div>
     <div class="chips">
       <button class="model-chip" id="model-chip" title="点这里切换模型">🧠 <span class="nm" id="model-chip-name">未设置</span></button>
+      <button class="model-chip icon-chip" id="search-btn" title="搜索聊天记录">🔍</button>
       <button class="model-chip icon-chip" id="more-btn" title="更多">⋯</button>
       <!-- 原来的入口留在这里，只是不显示，供「更多」菜单调用 -->
       <button id="skin-btn" style="display:none"></button>
@@ -680,6 +693,14 @@
     </div>
   </div>
 </header>
+
+<div class="more-sheet" id="search-sheet">
+  <div class="more-card">
+    <div class="more-title">搜索聊天记录</div>
+    <input id="search-input" type="text" placeholder="输入关键词，比如 奶茶 / 房租 / 生日">
+    <div id="search-results" style="max-height:52vh;overflow:auto;margin-top:10px"></div>
+  </div>
+</div>
 
 <div class="more-sheet" id="more-sheet">
   <div class="more-card">
@@ -990,6 +1011,12 @@
         <label style="margin-top:6px">站点口令（Worker 里配了 APP_TOKEN 就填同一个；没配留空）</label>
         <input id="cfg-apptoken" placeholder="留空表示 Worker 没开口令">
         <p class="hint" style="margin:4px 0 0">页面版本：<span id="cfg-build">—</span></p>
+        <label style="margin-top:12px">存储</label>
+        <p class="hint" id="cfg-store-note" style="margin:4px 0 0">点下面算一下</p>
+        <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+          <button type="button" id="cfg-store-scan" style="flex:1;min-width:100px">看占用</button>
+          <button type="button" id="cfg-store-clean" style="flex:1;min-width:100px">清理没用的图</button>
+        </div>
         <label style="margin-top:12px">备份与恢复</label>
         <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
           <button type="button" id="cfg-bk-down" style="flex:1;min-width:100px">下载备份</button>
@@ -1231,7 +1258,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-22';
+const XJ_BUILD = '2026-11-30-23';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1304,7 +1331,26 @@ const IMGDB = (() => {
       q.onerror = () => rej(q.error);
     });
   }
-  return { put, get };
+  async function keys() {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('imgs', 'readonly');
+      const q = tx.objectStore('imgs').getAllKeys();
+      q.onsuccess = () => res(q.result || []);
+      q.onerror = () => rej(q.error);
+    });
+  }
+  async function del(key) {
+    mem.delete(key);
+    const db = await open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('imgs', 'readwrite');
+      tx.objectStore('imgs').delete(key);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+  return { put, get, keys, del };
 })();
 
 function isImgRef(u) { return typeof u === 'string' && u.indexOf('idb:') === 0; }
@@ -1875,7 +1921,7 @@ function msgHtml(m) {
   const ledgerHtml = m.ledgerRec ? ledgerCardHtml(m.ledgerRec, m.mid) : '';
   const dietHtml = m.dietRec ? dietCardHtml(m.dietRec, m.mid) : '';
   return `
-      <div class="msg ${isMe ? 'me' : 'ai'}">
+      <div class="msg ${isMe ? 'me' : 'ai'}" data-mid="${escapeHtml(m.mid || '')}">
         ${avatar}
         <div class="msg-body">${who}<div class="bubble">${inner}</div>${errHtml}${offerHtml}${selfHtml}${searchHtml}${ledgerHtml}${dietHtml}${stepsHtml(m.steps)}</div>
       </div>`;
@@ -4584,6 +4630,57 @@ $('img-quick-custom').onchange = () => {
   toast('生图模型已换成 ' + v);
 };
 $('model-chip').onclick = openModelSheet;
+function jumpToMessage(mid) {
+  const idx = messages.findIndex(function (m) { return m.mid === mid; });
+  if (idx < 0) return toast('这条找不到了');
+  shownCount = Math.max(shownCount, messages.length - idx + 5);
+  renderMessages();
+  requestAnimationFrame(function () {
+    const el = $('msg-list').querySelector('[data-mid="' + mid + '"]');
+    if (el) {
+      el.scrollIntoView({ block: 'center' });
+      el.classList.add('flash');
+      setTimeout(function () { el.classList.remove('flash'); }, 1200);
+    }
+  });
+  $('search-sheet').classList.remove('show');
+  switchView('chat-view');
+}
+
+function runSearch(q) {
+  const box = $('search-results');
+  const key = String(q || '').trim();
+  if (!key) { box.innerHTML = '<div class="empty">输入关键词开始找</div>'; return; }
+  const hits = [];
+  for (let i = messages.length - 1; i >= 0 && hits.length < 50; i--) {
+    const m = messages[i];
+    const t = getText(m) || '';
+    if (t.toLowerCase().indexOf(key.toLowerCase()) < 0) continue;
+    hits.push({ m: m, t: t });
+  }
+  if (!hits.length) { box.innerHTML = '<div class="empty">没找到「' + escapeHtml(key) + '」</div>'; return; }
+  box.innerHTML = hits.map(function (h, i) {
+    const who = h.m.role === 'user' ? '我' : (h.m.speaker || '小机');
+    const day = h.m.ts ? new Date(h.m.ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    const pos = h.t.toLowerCase().indexOf(key.toLowerCase());
+    const s0 = Math.max(0, pos - 18);
+    const frag = (s0 > 0 ? '…' : '') + escapeHtml(h.t.slice(s0, s0 + 90))
+      .replace(new RegExp(escapeHtml(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), function (x) { return '<em>' + x + '</em>'; });
+    return '<div class="search-row" data-i="' + i + '"><div class="sr-top">' + escapeHtml(who) + ' · ' + day + '</div><div class="sr-tx">' + frag + '</div></div>';
+  }).join('');
+  box.querySelectorAll('.search-row').forEach(function (row) {
+    row.onclick = function () { jumpToMessage(hits[Number(row.dataset.i)].m.mid); };
+  });
+}
+
+$('search-btn').onclick = () => {
+  $('search-sheet').classList.add('show');
+  $('search-input').value = '';
+  runSearch('');
+  setTimeout(function () { try { $('search-input').focus(); } catch (e) {} }, 60);
+};
+$('search-input').oninput = (e) => runSearch(e.target.value);
+$('search-sheet').onclick = (e) => { if (e.target === $('search-sheet')) $('search-sheet').classList.remove('show'); };
 $('more-btn').onclick = () => $('more-sheet').classList.add('show');
 $('more-sheet').onclick = (e) => {
   if (e.target === $('more-sheet')) $('more-sheet').classList.remove('show');
@@ -4814,6 +4911,44 @@ $('cfg-bk-cloud-down').onclick = async () => {
     if ($('cfg-bk-note')) $('cfg-bk-note').textContent = '已从云端恢复：' + res.messages + ' 条消息';
     toast('从云端恢复好了');
   } catch (e) { toast('恢复失败：' + (e.message || e)); }
+};
+
+async function scanStorage() {
+  let n = 0, bytes = 0, unused = 0;
+  try {
+    const keys = await IMGDB.keys();
+    n = keys.length;
+    const used = new Set();
+    messages.forEach(m => getImages(m).forEach(u => { if (isImgRef(u)) used.add(u.slice(4)); }));
+    for (const k of keys) {
+      const v = await IMGDB.get(k);
+      if (v) bytes += v.length;
+      if (!used.has(k)) unused++;
+    }
+  } catch (e) {}
+  let ls = 0;
+  try { Object.keys(localStorage).forEach(k => { ls += (localStorage.getItem(k) || '').length; }); } catch (e) {}
+  if ($('cfg-store-note')) {
+    $('cfg-store-note').textContent = '图片 ' + n + ' 张（约 ' + Math.round(bytes / 1024) + ' KB，其中 ' + unused
+      + ' 张没被聊天引用）· 浏览器存储 ' + Math.round(ls / 1024) + ' KB';
+  }
+  return { n, bytes, unused };
+}
+
+$('cfg-store-scan').onclick = async () => { await scanStorage(); toast('算完了'); };
+
+$('cfg-store-clean').onclick = async () => {
+  try {
+    const keys = await IMGDB.keys();
+    const used = new Set();
+    messages.forEach(m => getImages(m).forEach(u => { if (isImgRef(u)) used.add(u.slice(4)); }));
+    const dead = keys.filter(k => !used.has(k));
+    if (!dead.length) return toast('没有可清的了');
+    if (!window.confirm('清掉 ' + dead.length + ' 张已经不在聊天里的图片？')) return;
+    for (const k of dead) { try { await IMGDB.del(k); } catch (e) {} }
+    await scanStorage();
+    toast('清掉 ' + dead.length + ' 张');
+  } catch (e) { toast('清理失败：' + (e.message || e)); }
 };
 
 $('cfg-clip-test').onclick = async () => {
@@ -7873,6 +8008,13 @@ const Reader = {
 try { BookDB.init().then(() => BookStore.migrate()).catch(() => {}); } catch (e) {}
 
 initSkinVoice();
+
+/* PWA：注册 service worker，装到桌面后能离线打开 */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  });
+}
 </script>
 <script src="/agent-tools.js"></script>
 <script src="/agent.js"></script>
