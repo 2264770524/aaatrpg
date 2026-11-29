@@ -103,10 +103,11 @@ XJTools.register({
 5. **PWA + Web Push**：manifest + service worker，`notify` 就能在网页关着时也弹（现在要页面在前台）。
 6. **多设备同步**：布置/账本目前只在本机 localStorage，`/api/snapshot` 已经有 KV 了，把 `xj_*` 全量同步过去就行。
 
-## 顺手要处理的两件事
+## 安全相关（已经处理）
 
-- `worker.js` 里的 `RESEND_KEY` 是硬编码的明文，部署前换成 `wrangler secret put RESEND_KEY`，代码里改成 `env.RESEND_KEY`。
-- `wrangler.toml` 里的 KV id 是原来那份拷贝的，换成你自己的命名空间 id。
+- 密钥走环境变量：`wrangler secret put RESEND_KEY`，代码里不落明文。
+- `/api/job` 下单要口令：Worker 端 `wrangler secret put BRIDGE_TOKEN`，页面「工具与权限」里填同一个口令。没对口令一律 401，外人没法往你手机上投命令、也读不到桥回传的结果。
+- `wrangler.toml` 里的 KV id 是原来那份拷贝的，换自己的命名空间。
 
 ## 验证过什么
 

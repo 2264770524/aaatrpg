@@ -97,7 +97,7 @@ mv ~/.dsh/xj-bridge/trash/<时间戳>/sdcard/Download/DSH-Go/xxx /sdcard/Downloa
 
 ## 安全边界
 
-- 只绑 `127.0.0.1`，token 不匹配一律 401
+- 只绑 `127.0.0.1`，token 不匹配一律 401；Worker 那边下单也要同一个 token，没它谁也投不进来
 - 插件只能写 `local-` 开头的插件目录；文件操作只能碰 `XJ_FS_ROOTS` 里的路径
 - 路径会先归一化再用真实路径复查，符号链接指到外面的直接拒
 - 删文件进回收站、改文件先备份

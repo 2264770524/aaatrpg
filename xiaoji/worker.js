@@ -612,8 +612,9 @@ async function jobApi(request, env, url) {
     return jsonC({ ok: true, job: { id: job.id, payload: job.payload } }, 200);
   }
 
-  // 查结果
+  // 查结果（也要带口令，不然猜到 id 就能读桥回传的内容）
   if (request.method === 'GET' && q.get('id')) {
+    if (!jobTokenOk(env, q.get('token'))) return jsonC({ ok: false, error: 'token' }, 401);
     const raw = await env.XJ_KV.get('jobres:' + q.get('id'));
     if (!raw) return jsonC({ ok: true, pending: true }, 200);
     let res = {};
@@ -642,7 +643,9 @@ async function jobApi(request, env, url) {
     return jsonC({ ok: true }, 200);
   }
 
-  // 页面下单
+  // 页面下单：必须带口令，否则任何人都能往你手机上投命令
+  if (!jobTokenOk(env, body.token)) return jsonC({ ok: false, error: '需要桥口令（XJ_BRIDGE_TOKEN），在设置里填一次' }, 401);
+  if (!env.BRIDGE_TOKEN) return jsonC({ ok: false, error: 'Worker 还没设 BRIDGE_TOKEN，先去 wrangler secret put BRIDGE_TOKEN' }, 503);
   const payload = body.payload || body;
   if (!payload || (!payload.name && !payload.op)) return jsonC({ ok: false, error: 'payload 里要么有 name（插件），要么有 op（fs/shell）' }, 400);
   if (JSON.stringify(payload).length > 400 * 1024) return jsonC({ ok: false, error: '包太大' }, 413);

@@ -53,6 +53,26 @@
     bar.appendChild(bSafe); bar.appendChild(bAll); bar.appendChild(bNone);
     wrap.appendChild(bar);
 
+    // 桥口令：只给「做插件 / 跑命令 / 改手机文件」下单用，存在本机，不上云
+    var tokField = el('div', 'field');
+    tokField.appendChild(el('div', '', '<b>桥口令</b> <span style="opacity:.55">和手机上 XJ_BRIDGE_TOKEN 一样，没装桥就留空</span>'));
+    var tokIn = el('input');
+    tokIn.type = 'password';
+    tokIn.placeholder = '粘贴桥口令';
+    tokIn.style.marginTop = '6px';
+    tokIn.value = (function () { try { return JSON.parse(localStorage.getItem('xj_settings') || '{}').bridgeToken || ''; } catch (e) { return ''; } })();
+    tokIn.onblur = function () {
+      var s2 = {};
+      try { s2 = JSON.parse(localStorage.getItem('xj_settings') || '{}'); } catch (e) { s2 = {}; }
+      s2.bridgeToken = String(tokIn.value || '').trim();
+      try { localStorage.setItem('xj_settings', JSON.stringify(s2)); } catch (e) {}
+      try { if (typeof settings !== 'undefined' && settings) settings.bridgeToken = s2.bridgeToken; } catch (e) {}
+      var b = window.XJBridge || {};
+      if (typeof b.toast === 'function') { try { b.toast(s2.bridgeToken ? '桥口令已存' : '桥口令已清空'); } catch (e) {} }
+    };
+    tokField.appendChild(tokIn);
+    wrap.appendChild(tokField);
+
     var listBox = el('div');
     wrap.appendChild(listBox);
 

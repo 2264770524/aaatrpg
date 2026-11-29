@@ -748,14 +748,25 @@
   /* ================= 干活：让它在手机上真的做插件 ================= */
 
   // 投一单给手机上的桥，等它干完（页面是 https，只能这么中转）
+  function bridgeToken() {
+    // 先看落盘的（面板存过），再看内存里的 settings
+    try {
+      var ls = JSON.parse(localStorage.getItem('xj_settings') || '{}');
+      if (ls && ls.bridgeToken) return String(ls.bridgeToken).trim();
+    } catch (e) {}
+    var s = S() || {};
+    return String(s.bridgeToken || '').trim();
+  }
   async function jobRoundTrip(payload, waitMs) {
-    var created = await api('/api/job', { body: { payload: payload } });
+    var tok = bridgeToken();
+    if (!tok) throw new Error('还没填桥口令。设置 → 工具与权限 里填一次，和手机上 XJ_BRIDGE_TOKEN 一样');
+    var created = await api('/api/job', { body: { payload: payload, token: tok } });
     var id = created.id;
     if (!id) throw new Error('下单失败');
     var deadline = Date.now() + (waitMs || 120000);
     while (Date.now() < deadline) {
       await new Promise(function (r) { setTimeout(r, 2000); });
-      var r = await api('/api/job?id=' + encodeURIComponent(id));
+      var r = await api('/api/job?id=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(tok));
       if (r.done) return r.result || {};
     }
     throw new Error('桥 120 秒没回话：看看手机上 xj-bridge 有没有在跑，BRIDGE_TOKEN 两边是否一致');
@@ -852,7 +863,7 @@
     desc: '看手机上的施工桥还活着没、有没有排队等着做的活。',
     parameters: P({}, []),
     run: async function () {
-      var j = await api('/api/job');
+      var j = await api('/api/job?token=' + encodeURIComponent(bridgeToken()));
       var mins = j.lastClaim ? Math.round((Date.now() - j.lastClaim) / 60000) : null;
       return {
         ok: true,
