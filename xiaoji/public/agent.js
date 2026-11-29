@@ -80,7 +80,7 @@
     ctx = ctx || {};
     var toolsObj = T();
     if (!toolsObj) throw new Error('agent-tools.js 没加载，工具表是空的');
-    var list = toolsObj.defs({ enabledOnly: true });
+    var list = toolsObj.defs({ enabledOnly: true, maxTier: ctx.readOnly ? 0 : 3 });
     var maxSteps = Math.max(1, Math.min(10, Number(ctx.maxSteps) || 4));
     var base = String(ctx.base || '').replace(/\/$/, '');
     var msgs = [{ role: 'system', content: String(ctx.sys || '') + buildRules(list) }].concat(ctx.history || []);
@@ -123,6 +123,13 @@
       var nm = c.function && c.function.name;
       var args = {};
       try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) { args = {}; }
+      var def0 = toolsObj.get(nm);
+      if (ctx.readOnly && def0 && def0.tier > 0) {
+        var deny = { ok: false, err: '现在是私密会话，只能查不能改，这个动作没执行' };
+        steps.push({ tool: nm, args: args, out: deny, at: Date.now() });
+        emit('done', { tool: nm, args: args, out: deny, at: Date.now() });
+        return steps[steps.length - 1];
+      }
       emit('run', { tool: nm, args: args });
       var out = await toolsObj.run(nm, args, ctx);
       if (used.indexOf(nm) < 0) used.push(nm);

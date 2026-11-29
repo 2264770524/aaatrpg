@@ -260,6 +260,19 @@
   .hd-row > div:first-child { min-width: 0; flex: 0 1 auto; }
   .hd-row h1 { white-space: nowrap; }
   .hd-row p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 私密会话 */
+  #secret-bar { display: none; align-items: center; gap: 8px; padding: 7px 12px; font-size: 12px;
+    color: #6a5b7e; background: linear-gradient(180deg, #f7f3ff, #f1eafd); border-bottom: 1px solid #e2d8f2; }
+  #secret-bar .lk { font-size: 13px; }
+  #secret-bar .tip-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #secret-bar button { border: 1px solid #cdbce8; background: #fff; color: #6a5b7e; border-radius: 8px;
+    padding: 3px 9px; font-size: 12px; cursor: pointer; }
+  #secret-bar button:hover { background: #f4edfd; }
+  body.secret-on .chat-input-bar textarea { background: #faf6ff; border-color: #ddd0f2; }
+  body.secret-on .chat-input-bar textarea::placeholder { color: #9a8bb2; }
+  body.secret-on #msg-list { background: linear-gradient(180deg, rgba(247,243,255,.55), rgba(255,255,255,0)); }
+  body.secret-on header h1 { color: #6a5b7e; }
+
   .chips { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; justify-content: flex-end; margin-left: auto; }
   @media (max-width: 460px) {
     .hd-row p { display: none; }
@@ -639,6 +652,7 @@
       <a class="model-chip icon-chip" href="./uno/" style="text-decoration:none" title="和小机打一局 UNO">🎴</a>
       <button class="model-chip" id="decor-btn" title="布置小屋">布置</button>
       <button class="model-chip icon-chip" id="room-btn" title="进屋看看">🚪</button>
+      <button class="model-chip icon-chip" id="secret-btn" title="私密会话：不留记录">🔒</button>
     </div>
   </div>
 </header>
@@ -646,6 +660,12 @@
 <main>
   <!-- 聊天 -->
   <section id="chat-view" class="view active">
+    <div id="secret-bar">
+      <span class="lk">🔒</span>
+      <span class="tip-t">私密会话 · 不留记录，也不进别的对话</span>
+      <button type="button" id="secret-clear">清空</button>
+      <button type="button" id="secret-exit">退出</button>
+    </div>
     <div id="msg-list"></div>
     <div class="chat-input-wrap">
       <div class="preview-bar" id="preview-bar">
@@ -1245,7 +1265,47 @@ async function offloadMsgImages(list) {
 const DEFAULT_MODELS = ['deepseek-chat', 'deepseek-reasoner', 'doubao-seed-1-6-250615', 'doubao-1.5-vision-lite', 'qwen-plus', 'glm-4.6', 'gpt-4o-mini'];
 let settings = Object.assign({ base: '', key: '', model: '', models: DEFAULT_MODELS, temp: '0.7', autoMem: true, memModel: '', webSearch: false, webAuto: true, webAutoMax: 8, webDay: '', webUsed: 0, agentMode: false, agentSteps: 4, rate: '10', payee: '', payqr: '', remindLedger: true, remindAt: '21:00', lastRemind: '', botBal: 200, botAllowBuy: true, botLog: [], selfItems: [], selfDay: '', drawOn: true, imgBase: 'https://ark.cn-beijing.volces.com/api/v3', imgKey: '', imgModel: 'doubao-seedream-5-0-flash-260915', memStaleDays: 30, memArchiveCap: 40, memRecentCap: 20, memTurn: 0, memSumIdx: 0, memSumDay: '', memSumTurn: 0, showBotMem: false, botMem: [], mood: { warm: 52, energy: 55, at: 0 }, mailOn: true, mailTo: 'bjin3449@gmail.com', birthMark: '2026年11月25日' }, LS.get('xj_settings', {}));
 if (!settings.birthMark) settings.birthMark = '2026年11月25日';
-let messages = LS.get('xj_messages', []);
+let mainMessages = LS.get('xj_messages', []);
+let messages = mainMessages;
+
+/* ================= 私密会话 =================
+   私密会话的消息只存在内存里：不写 localStorage、不进记忆、不上云、不进别的对话的上下文。
+   刷新或退出就没了。 */
+const Secret = {
+  on: false,
+  msgs: [],
+  _prevMute: null,
+  bar() { const b = $('secret-bar'); if (b) b.style.display = this.on ? 'flex' : 'none'; },
+  clear(silent) {
+    const n = this.msgs.length;
+    this.msgs.length = 0;
+    if (this.on) renderMessages();
+    if (!silent) toast(n ? ('清掉了 ' + n + ' 条，没留下') : '已经是空的了');
+  },
+  toggle(on) {
+    const want = on === undefined ? !this.on : !!on;
+    if (want === this.on) return;
+    if (want) {
+      this.on = true;
+      this.msgs = [];
+      messages = this.msgs;
+      try { this._prevMute = Voice.muted; Voice.muted = true; } catch (e) {}
+      document.body.classList.add('secret-on');
+      toast('私密会话开了，这段不留记录');
+    } else {
+      this.on = false;
+      this.msgs = [];
+      messages = mainMessages;
+      try { if (this._prevMute !== null) Voice.muted = this._prevMute; } catch (e) {}
+      document.body.classList.remove('secret-on');
+      toast('私密会话已关，刚才的对话没有留下');
+    }
+    const btn = $('secret-btn');
+    if (btn) btn.classList.toggle('on', this.on);
+    this.bar();
+    renderMessages();
+  }
+};
 
 let memories = LS.get('xj_memories', []);
 let characters = LS.get('xj_chars', []);
@@ -1288,11 +1348,13 @@ async function flushSave() {
   _savingNow = true;
   _saveDirty = false;
   try {
-    trimMessages();
-    // 图片先搬去 IndexedDB，localStorage 里只留引用
-    await offloadMsgImages(messages.slice(-80));
+    if (messages === mainMessages) {
+      trimMessages();
+      // 图片先搬去 IndexedDB，localStorage 里只留引用
+      await offloadMsgImages(mainMessages.slice(-80));
+      LS.set('xj_messages', mainMessages);
+    }
     LS.set('xj_settings', settings);
-    LS.set('xj_messages', messages);
     LS.set('xj_memories', memories);
   } catch (e) {
     toast('本地空间满了：请先导出备份，再删掉一些带图片的聊天');
@@ -1306,7 +1368,7 @@ async function flushSave() {
 function flushSaveSync() {
   try {
     LS.set('xj_settings', settings);
-    LS.set('xj_messages', messages);
+    if (messages === mainMessages) LS.set('xj_messages', mainMessages);
     LS.set('xj_memories', memories);
     _saveDirty = false;
   } catch (e) {}
@@ -1550,7 +1612,9 @@ function fillImage(img) {
 function renderMessages(keepScroll) {
   const list = $('msg-list');
   if (!messages.length) {
-    list.innerHTML = '<div class="empty-tip">还没有聊天记录。<br>随便和小机聊点什么吧。</div>';
+    list.innerHTML = Secret.on
+      ? '<div class="empty-tip">🔒 私密会话。<br>说什么都不会留下，关掉就没了。</div>'
+      : '<div class="empty-tip">还没有聊天记录。<br>随便和小机聊点什么吧。</div>';
     return;
   }
   if (shownCount < RENDER_TAIL) shownCount = RENDER_TAIL;
@@ -1901,6 +1965,15 @@ async function loadCtx() {
 }
 
 function buildSysPrompt(p, participants) {
+  if (Secret.on) {
+    let s0 = p.base + PERSONA_BASE;
+    if (p.prompt) s0 += `\n\n【你的设定】${p.prompt}`;
+    s0 += '\n\n【这一轮是私密对话】主人开了私密：这段话不会被记住，也不会出现在任何别的对话里，说完就散。'
+      + '所以不要写记忆、不要记账、不要加待办、不要画图、不要提议买东西，不要提之前聊过的事。'
+      + '就当是两个人在一个不会有人经过的房间里说话，正常地聊就行。'
+      + '\n现在是 ' + new Date(Date.now() + 0).toLocaleString('zh-CN', { hour12: false }) + '。';
+    return s0;
+  }
   const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   const isGroup = participants.length > 1;
   const others = participants.filter(x => x.id !== p.id).map(x => x.name);
@@ -2155,6 +2228,7 @@ function hideTyping() {
 
 let lastSnap = 0;
 function snapLater() {
+  if (Secret.on) return;
   if (Date.now() - lastSnap < 5 * 60 * 1000) return;
   lastSnap = Date.now();
   try { syncSnapshot(); } catch (e) {}
@@ -2188,6 +2262,7 @@ async function replyAs(p, participants, opt) {
           maxSteps: Number(settings.agentSteps) || 4,
           base: settings.base, key: settings.key, model: settings.model, temp: settings.temp,
           signal: ac2.signal,
+          readOnly: !!Secret.on,
           onStep: (st) => { try { showTyping(p.name, p.avatar, agentStepLabel(st)); } catch (e) {} }
         });
       } finally { clearTimeout(timer2); }
@@ -2461,11 +2536,15 @@ async function send(opt) {
   if (pendingImage) {
     content = [];
     if (text) content.push({ type: 'text', text });
-    content.push({ type: 'image_url', image_url: { url: await storeImage(pendingImage) } });
+    content.push({ type: 'image_url', image_url: { url: Secret.on ? pendingImage : await storeImage(pendingImage) } });
   } else {
     content = text;
   }
   messages.push({ role: 'user', content, mid: uid('msg'), ts: new Date().toISOString(), synced: false });
+  // 私密会话里什么都不留：不自动记账、不动情绪、不记饮食
+  if (Secret.on) {
+    // 什么都不做
+  } else {
   // 顺带记账：认得出金额和消费场景就自动记一笔，认不出就当普通聊天
   if (text) reactToUser(text);
   const sp = text ? parseSpend(text) : null;
@@ -2478,6 +2557,7 @@ async function send(opt) {
       toast('已记账 ' + fmtYuan(sp.amount) + ' · ' + sp.cat);
       if ($('lg-today')) renderLedger();
     }
+  }
   }
   pendingImage = null; renderPreview();
   if (!fromRoom) input.value = '';
@@ -2497,14 +2577,18 @@ async function send(opt) {
         : '（接着上面聊，轮到你说了）' });
       await sleep(220);
     }
-    // 后台异步提炼记忆：每 4 轮一次，或提到"我"的事时立刻抽
-    settings.memTurn = (Number(settings.memTurn) || 0) + 1;
-    const turnNow = settings.memTurn;
-    LS.set('xj_settings', settings);
-    if (settings.autoMem !== false && (turnNow % 4 === 0 || memSignal(text))) extractMemories();
-    maybeSummarize();
-    snapLater();
+    // 私密会话：不提炼记忆、不摘要、不同步快照
+    if (!Secret.on) {
+      // 后台异步提炼记忆：每 4 轮一次，或提到"我"的事时立刻抽
+      settings.memTurn = (Number(settings.memTurn) || 0) + 1;
+      const turnNow = settings.memTurn;
+      LS.set('xj_settings', settings);
+      if (settings.autoMem !== false && (turnNow % 4 === 0 || memSignal(text))) extractMemories();
+      maybeSummarize();
+      snapLater();
+    }
   } finally {
+    if (Secret.on && Secret.msgs.length > 200) Secret.msgs.splice(0, Secret.msgs.length - 200);
     $('send-btn').disabled = false;
     hideTyping();
   }
@@ -2738,6 +2822,7 @@ function memSignal(t) {
 }
 
 async function extractMemories() {
+  if (Secret.on) return;   // 私密会话：一个字都不记
   if (!settings.base || !settings.key) return;
   const recent = messages.slice(-8).map(m => {
     const t = getText(m);
@@ -2815,6 +2900,7 @@ async function extractMemories() {
 
 /* 摘要：跨天或满 20 轮压一段 */
 async function maybeSummarize(force) {
+  if (Secret.on) return;
   if (!settings.base || !settings.key) return;
   const turn = Number(settings.memTurn) || 0;
   const lastTurn = Number(settings.memSumTurn) || 0;
@@ -3002,7 +3088,7 @@ $('import-file').onchange = e => {
       const data = JSON.parse(reader.result);
       if (Array.isArray(data.memories)) { memories = data.memories.map(normMem); memPersonaFix(); }
       if (Array.isArray(data.botMem)) settings.botMem = data.botMem;
-      if (Array.isArray(data.messages)) messages = data.messages;
+      if (Array.isArray(data.messages)) { mainMessages = data.messages; messages = Secret.on ? Secret.msgs : mainMessages; }
       if (Array.isArray(data.dietLog)) { dietLog = data.dietLog; saveDiet(); }
       if (Array.isArray(data.ledger)) { ledger = data.ledger; saveLedger(); }
       if (data.wallet) { wallet = Object.assign(wallet, data.wallet); saveWallet(); }
@@ -3099,6 +3185,7 @@ function cloudContent(m) {
 }
 
 async function pushPending() {
+  if (Secret.on) return false;   // 私密会话里的消息不上云
   if (!cloudReady()) return false;
   // 分批上传，避免一次请求过大被服务端截断
   const pendingMsgs = messages.filter(m => !m.synced && m.mid);
@@ -3173,9 +3260,10 @@ async function pullRemote() {
   return { added, total: rows.length, memTotal: mems.length };
 }
 
-function flushLocal() { LS.set('xj_messages', messages); LS.set('xj_memories', memories); }
+function flushLocal() { if (messages === mainMessages) LS.set('xj_messages', mainMessages); LS.set('xj_memories', memories); }
 
 async function syncNow(manual) {
+  if (Secret.on) { if (manual) toast('私密会话里不跟云端同步'); return; }
   if (!cloudReady()) { if (manual) toast('先在设置里开启同步'); return; }
   try {
     if (manual) setSyncStatus('同步中…');
@@ -4339,6 +4427,7 @@ async function syncMailCfg() {
   } catch (e) {}
 }
 async function syncSnapshot() {
+  if (Secret.on) return;   // 私密会话不把上下文喂给云端的定时任务
   try {
     const mem = memories.filter(m => m.layer === 'profile').slice(-10).map(m => m.text).concat(memories.filter(m => m.layer === 'recent' && !isStale(m)).slice(-3).map(m => m.text));
     const recent = messages.slice(-8).map(m => ({ role: m.role, content: getText(m).slice(0, 120) }));
@@ -4381,12 +4470,14 @@ $('cfg-mail-queue').onclick = async () => {
 };
 $('cfg-errclear').onclick = () => {
   const before = messages.length;
-  messages = messages.filter(m => {
+  const filtered = messages.filter(m => {
     if (m.role !== 'assistant') return true;
     if (m.errDetail) return false;
     const t = typeof m.content === 'string' ? m.content : '';
     return !(/^(出错了：|画的时候出问题了：|画失败)/.test(t) && (/HTTP|error|Error|timeout|NotFound/.test(t) || t.length > 26));
   });
+  if (messages === mainMessages) mainMessages = filtered;
+  messages = filtered;
   const removed = before - messages.length;
   saveAll(); renderMessages();
   toast(removed ? ('已清掉 ' + removed + ' 条报错记录') : '聊天里没有报错记录');
@@ -7203,6 +7294,17 @@ const Reader = {
 
 
 try { BookDB.init().then(() => BookStore.migrate()).catch(() => {}); } catch (e) {}
+
+/* 私密会话：顶栏锁按钮 / 横幅里的清空与退出 */
+try {
+  const sb = $('secret-btn');
+  if (sb) sb.onclick = () => Secret.toggle();
+  const sc = $('secret-clear');
+  if (sc) sc.onclick = () => { if (!Secret.on) { toast('现在不是私密会话'); return; } Secret.clear(); };
+  const se = $('secret-exit');
+  if (se) se.onclick = () => Secret.toggle(false);
+  Secret.bar();
+} catch (e) { console.warn('[secret]', e); }
 
 initSkinVoice();
 </script>

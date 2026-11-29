@@ -121,6 +121,7 @@
   async function run(name, args, ctx) {
     var t = REG[name];
     if (!t) return { ok: false, err: '没有这个工具：' + name };
+    if (ctx && ctx.readOnly && t.tier > 0) return { ok: false, err: '现在是私密会话，不能改任何东西，这个动作没执行' };
     if (!isOn(t)) return { ok: false, err: '工具 ' + name + ' 被关掉了，别假装做过' };
     if (t.tier >= 2 && !trustMap()[name] && !sessionTrust[name]) {
       var text = typeof t.confirmText === 'function' ? t.confirmText(args || {}) : ('小机要用「' + (t.label || t.name) + '」：' + clip(JSON.stringify(args || {}), 160) + '\n\n允许这一次吗？');
