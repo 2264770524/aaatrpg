@@ -827,6 +827,24 @@
         <input id="cfg-freedepth" type="number" min="0" max="4" placeholder="0">
         <label style="margin-top:6px">预填半句（留空不用；写了就让它从这句往下接）</label>
         <input id="cfg-freeprefill" placeholder="例：（她抬眼看过来，手指还停在领口）">
+        <label style="margin-top:8px;display:flex;align-items:center;gap:8px">
+          <input type="checkbox" id="cfg-presetparams" style="width:auto"> 用预设自带的采样参数（温度 1.0 / top_p / 输出上限）
+        </label>
+        <label style="display:flex;align-items:center;gap:8px">
+          <input type="checkbox" id="cfg-presetwork" style="width:auto"> 工作模式也用这套参数（写代码时可关）
+        </label>
+        <label style="margin-top:6px">预设按什么身份发</label>
+        <select id="cfg-presetas">
+          <option value="system">system 深度注入（指令感强，稳）</option>
+          <option value="text">对话正文（像酒馆，最不像指令）</option>
+        </select>
+        <label style="margin-top:6px">角色设定（人物是谁、什么处境；没有人物卡就写这段）</label>
+        <textarea id="cfg-rpchar" rows="3" style="width:100%" placeholder="她叫○○，在○○地方……"></textarea>
+        <label style="margin-top:6px">开场白（自由模式下点按钮，或新对话时自动发）</label>
+        <textarea id="cfg-rpgreeting" rows="2" style="width:100%" placeholder="她抬眼看过来……"></textarea>
+        <button type="button" id="cfg-rpgreeting-send" style="margin-top:6px">把开场白发出去</button>
+        <label style="margin-top:6px">示例对话（示范两三轮它该怎么接，最有用的那一栏）</label>
+        <textarea id="cfg-rpexamples" rows="3" style="width:100%" placeholder="主人：……&#10;小机：……"></textarea>
       </div>
       <div class="field">
         <label>提炼记忆用的模型（留空则和聊天用同一个）</label>
@@ -1361,11 +1379,24 @@ async function applyPresetJson(json, label) {
   if (!r.text) throw new Error('这个文件里没有可用的提示段');
   settings.freePreset = r.text;
   settings.freeDepth = Number(r.depth) || 0;
+  // 预设自带的采样参数：酒馆里就按这个跑，照搬过来
+  const sm = (json && json.samplers) || json || {};
+  settings.presetSamplers = {
+    temperature: Math.max(0.1, Math.min(2, Number(sm.temperature) || 1)),
+    top_p: Math.max(0.1, Math.min(1, Number(sm.top_p) || 1)),
+    max_tokens: Math.max(256, Math.min(4096, Number(sm.max_tokens || sm.openai_max_tokens) || 2048))
+  };
   if (r.prefill) settings.freePrefill = r.prefill;
   saveAll();
   if ($('cfg-freepreset')) $('cfg-freepreset').value = r.text;
   if ($('cfg-freedepth')) $('cfg-freedepth').value = settings.freeDepth;
   if ($('cfg-freeprefill')) $('cfg-freeprefill').value = settings.freePrefill || '';
+  if ($('cfg-presetparams')) $('cfg-presetparams').checked = settings.presetSamplersOn !== false;
+  if ($('cfg-presetwork')) $('cfg-presetwork').checked = settings.presetParamsInWork === true;
+  if ($('cfg-presetas')) $('cfg-presetas').value = settings.presetAs === 'text' ? 'text' : 'system';
+  if ($('cfg-rpchar')) $('cfg-rpchar').value = settings.rpChar || '';
+  if ($('cfg-rpgreeting')) $('cfg-rpgreeting').value = settings.rpGreeting || '';
+  if ($('cfg-rpexamples')) $('cfg-rpexamples').value = settings.rpExamples || '';
   if ($('cfg-preset-note')) {
     $('cfg-preset-note').textContent = '已载入「' + (label || json.name || '预设') + '」：' + r.chars + ' 字'
       + (r.dropped && r.dropped.length ? '，跳过 ' + r.dropped.length + ' 段（' + r.dropped.map(d => d.why).join('、') + '）' : '');
@@ -1464,7 +1495,7 @@ async function offloadMsgImages(list) {
   }
 }
 const DEFAULT_MODELS = ['deepseek-chat', 'deepseek-reasoner', 'doubao-seed-1-6-250615', 'doubao-1.5-vision-lite', 'qwen-plus', 'glm-4.6', 'gpt-4o-mini'];
-let settings = Object.assign({ base: '', key: '', model: '', models: DEFAULT_MODELS, temp: '0.7', autoMem: true, memModel: '', webSearch: false, webAuto: true, webAutoMax: 8, webDay: '', webUsed: 0, agentMode: false, agentSteps: 4, workMode: false, freeMode: false, freePreset: '', freeDepth: 0, freePrefill: '', rate: '10', payee: '', payqr: '', remindLedger: true, remindAt: '21:00', lastRemind: '', botBal: 200, botAllowBuy: true, botLog: [], selfItems: [], selfDay: '', drawOn: true, imgBase: 'https://ark.cn-beijing.volces.com/api/v3', imgKey: '', imgModel: 'doubao-seedream-5-0-flash-260915', memStaleDays: 30, memArchiveCap: 40, memRecentCap: 20, memTurn: 0, memSumIdx: 0, memSumDay: '', memSumTurn: 0, showBotMem: false, botMem: [], mood: { warm: 52, energy: 55, at: 0 }, appToken: '', mailOn: true, mailTo: 'bjin3449@gmail.com', birthMark: '2026年11月25日' }, LS.get('xj_settings', {}));
+let settings = Object.assign({ base: '', key: '', model: '', models: DEFAULT_MODELS, temp: '0.7', autoMem: true, memModel: '', webSearch: false, webAuto: true, webAutoMax: 8, webDay: '', webUsed: 0, agentMode: false, agentSteps: 4, workMode: false, freeMode: false, presetSamplers: {}, presetSamplersOn: true, presetParamsInWork: false, presetAs: 'system', rpChar: '', rpGreeting: '', rpExamples: '', freePreset: '', freeDepth: 0, freePrefill: '', rate: '10', payee: '', payqr: '', remindLedger: true, remindAt: '21:00', lastRemind: '', botBal: 200, botAllowBuy: true, botLog: [], selfItems: [], selfDay: '', drawOn: true, imgBase: 'https://ark.cn-beijing.volces.com/api/v3', imgKey: '', imgModel: 'doubao-seedream-5-0-flash-260915', memStaleDays: 30, memArchiveCap: 40, memRecentCap: 20, memTurn: 0, memSumIdx: 0, memSumDay: '', memSumTurn: 0, showBotMem: false, botMem: [], mood: { warm: 52, energy: 55, at: 0 }, appToken: '', mailOn: true, mailTo: 'bjin3449@gmail.com', birthMark: '2026年11月25日' }, LS.get('xj_settings', {}));
 if (!settings.birthMark) settings.birthMark = '2026年11月25日';
 let mainMessages = LS.get('xj_messages', []);
 let messages = mainMessages;
@@ -2478,15 +2509,30 @@ async function replyAs(p, participants, opt) {
         sys += '\n\n【角色与工具】你是这个故事里的角色，不是客服。工具是你的能力，不是你的身份：主人要记账、定提醒、查天气时才调用，调用完立刻回到角色的语气，不要复述工具结果、不要说"我查到了"。';
       }
     }
+    // 角色设定、示例对话：没有人物卡时，这两段就是"场景"，最能救"接不住"
+    if (free || work) {
+      const rc = String(settings.rpChar || '').trim();
+      const ex = String(settings.rpExamples || '').trim();
+      if (rc) sys = '【场景与人物】' + rc + '\n\n' + sys;
+      if (ex) sys += '\n\n【示例对话】（示范语气和尺度，照这个接）\n' + ex;
+    }
     if (searchQuery) {
       sys += '\n\n【这一轮】主人已经同意你联网。请调用联网搜索查「' + searchQuery + '」，'
         + '拿到结果后结合上下文自然回复，就像你本来就知道一样，不要说"我搜了一下"、不要写来源列表。';
     }
+    // 采样参数：预设里写的是 temp 1.0 / top_p 1 / 不设上限，酒馆就按这个跑
+    const smp = settings.presetSamplers || {};
+    const useSmp = settings.presetSamplersOn !== false && (!work || settings.presetParamsInWork === true)
+      && Number(smp.temperature) > 0;
     const body = {
       model: settings.model,
       messages: [{ role: 'system', content: sys }, ...(await buildHistoryFor(p, searchQuery ? '（主人已经同意联网，去查吧）' : (opt && opt.tailHint)))],
-      temperature: work ? 0.4 : (parseFloat(settings.temp) || 0.7)
+      temperature: useSmp ? Number(smp.temperature) : (work ? 0.4 : (parseFloat(settings.temp) || 0.7))
     };
+    if (useSmp) {
+      if (Number(smp.top_p) > 0 && Number(smp.top_p) < 1) body.top_p = Number(smp.top_p);
+      if (Number(smp.max_tokens) > 0) body.max_tokens = Number(smp.max_tokens);
+    }
     let baseMsgs = null;
     let freeDepth = 0;
     // 预设注入：自由模式和工作模式都要（工作模式也要"能写"，只是说话方式不同）
@@ -2494,10 +2540,11 @@ async function replyAs(p, participants, opt) {
     if (usePreset) {
       const preset = expandMacros(String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT, '主人', p.name || '小机');
       const prefill = expandMacros(String(settings.freePrefill || '').trim(), '主人', p.name || '小机');
-      freeDepth = Math.max(0, Math.min(4, Number(settings.freeDepth) || 0));
+      freeDepth = settings.presetAs === 'text' ? 0 : Math.max(0, Math.min(4, Number(settings.freeDepth) || 0));
       baseMsgs = body.messages.slice();
       body.messages = injectFree(body.messages, preset, prefill, freeDepth);
-      if (!work) body.temperature = Math.max(parseFloat(body.temperature) || 0.7, 0.95);
+      // 温度不再硬抬：预设已经给了 1.0，没给的时候才补到 0.95
+      if (!work && !useSmp) body.temperature = Math.max(parseFloat(body.temperature) || 0.7, 0.95);
     }
     window.XJDebug = window.XJDebug || {};
     window.XJDebug.last = {
@@ -2512,7 +2559,15 @@ async function replyAs(p, participants, opt) {
     };
     let raw = '';
     let agentSteps = null;
-    if ((settings.agentMode || work) && window.XJAgent && !searchQuery && !(opt && opt._plain)) {
+    const lastUserText = (function () {
+      for (let i = body.messages.length - 1; i >= 0; i--) {
+        const m = body.messages[i];
+        if (m.role === 'user') return typeof m.content === 'string' ? m.content : '';
+      }
+      return '';
+    })();
+    const toolWanted = !free || /记账|记一笔|记一下|花了|提醒|闹钟|叫我|天气|下雨|待办|记着|记住|看桥|插件|文件|命令/.test(lastUserText);
+    if ((settings.agentMode || work) && window.XJAgent && toolWanted && !searchQuery && !(opt && opt._plain)) {
       // 智能体模式：多步工具调用，走 agent.js
       const runAgentOnce = async (repair) => {
         const hist = repair
@@ -2530,7 +2585,8 @@ async function replyAs(p, participants, opt) {
             maxSteps: work ? Math.max(6, Number(settings.agentSteps) || 4) : (Number(settings.agentSteps) || 4),
             resultChars: work ? 3000 : 900,
             base: settings.base, key: settings.key, model: settings.model,
-            temp: work ? 0.4 : (repair ? Math.min(1.15, (parseFloat(settings.temp) || 0.7) + 0.15) : settings.temp),
+            temp: repair ? Math.min(1.3, (parseFloat(body.temperature) || 1) + 0.15) : body.temperature,
+            topP: body.top_p, maxTokens: body.max_tokens,
             roleplay: free || work, repair: repair, work: work,
             signal: ac2.signal,
             readOnly: !!Secret.on,
@@ -4609,7 +4665,13 @@ const LIVE_SETTINGS = [
   ['cfg-autMem', 'autoMem', el => el.checked],
   ['cfg-freepreset', 'freePreset', el => el.value],
   ['cfg-freedepth', 'freeDepth', el => Math.max(0, Math.min(4, Number(el.value) || 0))],
-  ['cfg-freeprefill', 'freePrefill', el => el.value]
+  ['cfg-freeprefill', 'freePrefill', el => el.value],
+  ['cfg-presetparams', 'presetSamplersOn', el => el.checked],
+  ['cfg-presetwork', 'presetParamsInWork', el => el.checked],
+  ['cfg-presetas', 'presetAs', el => (el.value === 'text' ? 'text' : 'system')],
+  ['cfg-rpchar', 'rpChar', el => el.value],
+  ['cfg-rpgreeting', 'rpGreeting', el => el.value],
+  ['cfg-rpexamples', 'rpExamples', el => el.value]
 ];
 function bindLiveSettings() {
   LIVE_SETTINGS.forEach(function (item) {
@@ -4672,6 +4734,16 @@ function loadSettingsToForm() {
   $('sv-imgs').checked = !!cloud.syncImages;
   setSyncStatus(cloudReady() ? '已登录，可以同步。' : '未开启同步。');
 }
+$('cfg-rpgreeting-send').onclick = () => {
+  const t = String($('cfg-rpgreeting').value || '').trim();
+  if (!t) return toast('开场白是空的');
+  const list = (typeof getParticipants === 'function') ? getParticipants() : [];
+  const sp = list[0] || { name: '小机', avatar: '🤖', id: 'xiaoji' };
+  messages.push({ role: 'assistant', content: t, speaker: sp.name, charId: sp.id,
+    mid: uid('msg'), ts: new Date().toISOString(), synced: false });
+  saveAll(); renderMessages();
+  toast('开场白发出来了');
+};
 $('cfg-preset-load').onclick = async () => {
   const id = $('cfg-preset-sel').value;
   if (!id) { settings.freePreset = ''; saveAll(); $('cfg-freepreset').value = ''; if ($('cfg-preset-note')) $('cfg-preset-note').textContent = '已切回内置精简版'; return; }
@@ -4719,6 +4791,12 @@ $('cfg-save').onclick = () => {
     freePreset: $('cfg-freepreset').value,
     freeDepth: Math.max(0, Math.min(4, Number($('cfg-freedepth').value) || 0)),
     freePrefill: $('cfg-freeprefill').value,
+    presetSamplersOn: $('cfg-presetparams').checked,
+    presetParamsInWork: $('cfg-presetwork').checked,
+    presetAs: $('cfg-presetas').value === 'text' ? 'text' : 'system',
+    rpChar: $('cfg-rpchar').value,
+    rpGreeting: $('cfg-rpgreeting').value,
+    rpExamples: $('cfg-rpexamples').value,
     rate: $('cfg-rate').value.trim() || '10',
     payee: $('cfg-payee').value.trim(),
     remindLedger: $('cfg-remind').checked,

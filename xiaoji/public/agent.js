@@ -120,6 +120,8 @@
     async function callModel(withTools, forceText) {
       checkAbort();
       var body = { model: ctx.model, messages: msgs, temperature: Number(ctx.temp) || 0.7 };
+      if (Number(ctx.topP) > 0 && Number(ctx.topP) < 1) body.top_p = Number(ctx.topP);
+      if (Number(ctx.maxTokens) > 0) body.max_tokens = Number(ctx.maxTokens);
       if (withTools && list.length) { body.tools = list; body.tool_choice = 'auto'; }
       if (forceText) { body.tool_choice = 'none'; }
       var init = {
