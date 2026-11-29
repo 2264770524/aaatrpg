@@ -636,6 +636,13 @@
 #rmTopArm.wave{animation:rmWave .45s 2}
 @keyframes rmFlake{0%{transform:translateY(0) scale(1);opacity:.95}100%{transform:translateY(10px) scale(.8);opacity:0}}
 #rmTopSnow.flake{animation:rmFlake .9s ease-out forwards}
+.file-card { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 9px 12px;
+  border-radius: 10px; border: 1px solid rgba(120,160,255,.35); background: rgba(120,160,255,.10);
+  text-decoration: none; color: inherit; }
+.file-card .fc-ico { font-size: 18px; }
+.file-card .fc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.file-card .fc-size { font-size: 11.5px; opacity: .6; }
+.file-card .fc-dl { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: rgba(120,160,255,.28); }
 .code-wrap { position: relative; margin: 8px 0; }
 .code-wrap pre { margin: 0; padding: 10px 12px; background: #0e1220; border: 1px solid rgba(255,255,255,.08);
   border-radius: 8px; overflow: auto; max-height: 420px; font-size: 12.5px; line-height: 1.55; }
@@ -1243,7 +1250,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-7';
+const XJ_BUILD = '2026-11-30-8';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1503,6 +1510,79 @@ const IMGDB = (() => {
 function isImgRef(u) { return typeof u === 'string' && u.indexOf('idb:') === 0; }
 
 /* 把一张 dataURL 图片存进 IndexedDB，返回可存进消息的引用；失败就退回内嵌字符串 */
+/* ===== 小机发文件：存 IndexedDB，消息里挂一个下载卡片 ===== */
+const FileDB = (() => {
+  let dbp = null;
+  function open() {
+    if (dbp) return dbp;
+    dbp = new Promise((res, rej) => {
+      if (!('indexedDB' in window)) { rej(new Error('浏览器不支持 IndexedDB')); return; }
+      let r;
+      try { r = indexedDB.open('xj_files', 1); } catch (e) { rej(e); return; }
+      r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('files')) db.createObjectStore('files'); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error || new Error('打开文件库失败'));
+    });
+    return dbp;
+  }
+  const mem = new Map();   // 无 IndexedDB（隐私模式/老内核）时退到内存，至少本次可用
+  return {
+    async put(id, val) {
+      try {
+        const db = await open();
+        await new Promise((res, rej) => {
+          const tx = db.transaction('files', 'readwrite');
+          tx.objectStore('files').put(val, id);
+          tx.oncomplete = () => res(true);
+          tx.onerror = () => rej(tx.error);
+        });
+        return true;
+      } catch (e) { mem.set(id, val); return true; }
+    },
+    async get(id) {
+      try {
+        const db = await open();
+        return await new Promise((res, rej) => {
+          const tx = db.transaction('files', 'readonly');
+          const q = tx.objectStore('files').get(id);
+          q.onsuccess = () => res(q.result);
+          q.onerror = () => rej(q.error);
+        });
+      } catch (e) { return mem.get(id) || null; }
+    }
+  };
+})();
+
+window.XJFile = {
+  async deliver(name, mime, content) {
+    const n = String(name || 'file.txt').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+    const m = String(mime || 'text/plain');
+    const text = String(content == null ? '' : content);
+    if (text.length > 300000) throw new Error('文件太大（超过 300KB）');
+    const id = 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    await FileDB.put(id, { name: n, mime: m, text: text, at: Date.now() });
+    const sp = (typeof getParticipants === 'function' && getParticipants()[0]) || { name: '小机', id: 'xiaoji' };
+    messages.push({
+      role: 'assistant', content: '', speaker: sp.name, charId: sp.id,
+      mid: uid('msg'), ts: new Date().toISOString(), synced: false,
+      file: { id: id, name: n, size: new Blob([text]).size, mime: m }
+    });
+    saveAll(); renderMessages();
+    return { id: id, name: n, size: text.length };
+  },
+  async download(id) {
+    const f = await FileDB.get(id);
+    if (!f) { try { toast('文件找不到了，可能是清过缓存'); } catch (e) {} return; }
+    const blob = new Blob([f.text], { type: f.mime || 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = f.name || 'file.txt';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    try { toast('已开始下载'); } catch (e) {}
+  }
+};
+
 async function storeImage(dataUrl) {
   if (!dataUrl || isImgRef(dataUrl)) return dataUrl;
   if (String(dataUrl).indexOf('data:') !== 0) return dataUrl;  // http 链接保持原样
@@ -1861,6 +1941,15 @@ function renderRichText(text) {
   return html || '<div>' + escapeHtml(t) + '</div>';
 }
 
+function fileCardHtml(f) {
+  const kb = Math.max(1, Math.round((Number(f.size) || 0) / 1024));
+  return '<a class="file-card" data-fid="' + escapeHtml(f.id) + '" href="javascript:void 0">'
+    + '<span class="fc-ico">📄</span>'
+    + '<span class="fc-name">' + escapeHtml(f.name || 'file') + '</span>'
+    + '<span class="fc-size">' + kb + ' KB</span>'
+    + '<span class="fc-dl">下载</span></a>';
+}
+
 function msgHtml(m) {
   const isMe = m.role === 'user';
   const text = getText(m);
@@ -1868,6 +1957,7 @@ function msgHtml(m) {
   let inner = '';
   if (imgs.length) inner += imgs.map(u => `<img class="msg-img" data-ref="${escapeHtml(u)}" alt="图片">`).join('');
   if (text.trim()) inner += renderRichText(text);
+  if (m.file) inner += fileCardHtml(m.file);
   if (!inner) inner = '<div>（空消息）</div>';
   const spk = speakerOf(m);
   const avatar = `<div class="avatar">${avatarHTML(spk.avatar)}</div>`;
@@ -5259,6 +5349,8 @@ window.XJBridge = {
 };
 
 document.addEventListener('click', function (e) {
+  const fc = e.target && e.target.closest && e.target.closest('.file-card');
+  if (fc) { e.preventDefault(); window.XJFile.download(fc.dataset.fid); return; }
   const btn = e.target && e.target.closest && e.target.closest('.code-copy');
   if (!btn) return;
   const code = btn.parentNode && btn.parentNode.querySelector('code');

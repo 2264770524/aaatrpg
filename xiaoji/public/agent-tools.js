@@ -832,6 +832,24 @@
   });
 
   register({
+    name: 'send_file', group: '干活', tier: 1, label: '发文件',
+    desc: '在聊天里给主人发一个文件（文本内容，最大 300KB）。适合交付代码、清单、导出的数据、整理好的笔记。主人会看到一张可点击下载的卡片。',
+    parameters: P({
+      name: { type: 'string', description: '文件名，带后缀，例如 菜单.md / config.json' },
+      content: { type: 'string', description: '文件内容（纯文本）' },
+      mime: { type: 'string', description: '可选，默认 text/plain；json 用 application/json' }
+    }, ['name', 'content']),
+    run: async function (a) {
+      var F = window.XJFile;
+      if (!F || !F.deliver) return { ok: false, err: '页面没提供发文件接口，刷新一下页面' };
+      try {
+        var r = await F.deliver(a.name, a.mime, a.content);
+        return { ok: true, file: r.name, size: r.size };
+      } catch (e) { return { ok: false, err: String(e && e.message || e) }; }
+    }
+  });
+
+  register({
     name: 'phone_files', group: '干活', tier: 3, label: '改手机文件',
     desc: '直接读写手机上的文件。只能在授权目录里动（默认：下载/DSH-Go、Documents、工作区）。删除是移到回收站，覆盖前自动备份。用户让你存一份东西、改个文件、找找手机里有什么、整理下载目录时用。',
     parameters: P({
