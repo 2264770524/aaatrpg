@@ -1,449 +1,224 @@
-/* 小机 · 智能体引擎
-   一次回复里可以自己查账、记账、查饮食、记饮食、查记忆、查天气、发邮件。
-   用模型原生的 tool_calls，不是正则标记。开关一关，主页走老逻辑，这个文件完全不参与。 */
+/* 小机 · 智能体引擎 v2
+   变化：
+   1. 工具表从 agent-tools.js 读，不再写死；页面里任何脚本都能 XJTools.register 加工具
+   2. 模型不支持原生 tool_calls 时，自动切到「文本协议」模式，照样能动手（不会整轮退化成聊天）
+   3. 同一批只读工具并行跑，写工具串行跑，一轮最多 3 轮工具调用，超了强制收尾
+   4. 每一步都通过 onStep 抛给界面，界面能显示"正在查账/正在搜"这种过程
+   5. 可中止：ctx.signal（AbortSignal）
+   开关仍然是设置里的「智能体模式」，关掉就完全不参与。 */
 (function () {
-  var SUPPORT = { ok: null, tried: 0 };
+  'use strict';
 
-  var AGENT_RULES = [
+  var SUPPORT = { ok: null, mode: 'native', tried: 0 };
+
+  function T() { return window.XJTools || null; }
+  function clip(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; }
+
+  /* ---------- 系统提示：从工具表自动生成，加10条行为约束 ---------- */
+  function buildRules(tools) {
+    var groups = {};
+    tools.forEach(function (t) {
+      var nm = t.function.name;
+      var tk = T() && T().get ? T().get(nm) : null;
+      var g = (tk && tk.group) || '其他';
+      (groups[g] = groups[g] || []).push(nm + '（' + ((tk && tk.label) || nm) + '）');
+    });
+    var lines = Object.keys(groups).map(function (g) { return g + '：' + groups[g].join('、'); }).join('\n');
+    return [
+      '',
+      '【这一轮你可以动手，不只是说话】你手上有一批工具：',
+      lines,
+      '',
+      '规则：',
+      '1. 提到钱、花销、预算，先 query_ledger 查到再答，不许凭印象编数字。',
+      '2. 让你记一笔、或说了金额并要你记，调 add_ledger；分类只能是 吃饭、零食饮料、娱乐、交通、购物、其他。',
+      '3. 让你记吃了什么，调 add_diet，meal 只能是 早/午饭/晚饭/加餐。',
+      '4. 问你以前说过的事、喜好、近况，先 search_memory，查到照说，没查到就说没记过。',
+      '5. 天气、出门、带不带伞，调 get_weather；要一次看全现场就调 get_context。',
+      '6. 让你写东西发邮件，先 send_mail；系统会弹确认框，主人不点就不发，你也不能说发了。',
+      '7. 让你查新闻、查价、查不知道的事，调 web_search 或 read_url，拿到结果再说话。',
+      '8. 你说"记错了""改一下""删掉那条"，先用 search_memory / query_ledger / query_diet 找到，再 fix_* / del_* / forget_*。',
+      '9. 工具返回什么就说什么。返回 err 就照实说没做到，绝不编造结果、数字、日期。',
+      '10. 只在需要时调工具。闲聊、情绪、你自己的想法，一个工具都别调，直接说话。',
+      '11. 一轮里一般 1~3 个工具就够，别为了显得勤快把工具挨个试一遍。',
+      '12. 查完直接用结果回答，不要说"我调用了 xx 工具""根据查询结果"，像你本来就知道一样说。'
+    ].join('\n');
+  }
+
+  /* ---------- 文本协议兜底 ---------- */
+  var TEXT_RULES = [
     '',
-    '【这一轮你可以动手，不只是说话】你能调用工具去查账、记账、查饮食、记饮食、查记忆、查天气、发邮件。',
-    '规则：',
-    '1. 我提到钱、花销、预算、"这周花了多少"这类，先调 query_ledger 查到再答，不许凭印象编数字。',
-    '2. 我让你记一笔、或者明确说了金额并要你记，调 add_ledger；分类只能是 吃饭、零食饮料、娱乐、交通、购物、其他。',
-    '3. 我让你记吃了什么，调 add_diet，meal 只能是 早/午饭/晚饭/加餐。',
-    '4. 问我以前说过的事、我的喜好、我的近况，先调 search_memory，查到就照着说，没查到就说没记过。',
-    '5. 问我天气、要不要带伞、穿什么，调 get_weather。',
-    '6. 让我写东西发邮件，先调 send_mail；系统会弹确认框给我，我不点就不发。',
-    '6b. 我说"你记错了""不是这样""改一下记忆""把那条删了"，先用 search_memory 找到那条，再用 fix_memory 改（或 forget_memory 删）。改完简短确认一句，不要长篇解释。',
-    '6c. 我要改账或改饮食（"那笔不是 8 块是 10 块""早饭记错了""把奶茶删了"），先用 query_ledger / query_diet 找到那条，再用 fix_ledger / fix_diet 改，del_ledger / del_diet 删。金额不确定时不要瞎猜，先问一句。',
-    '7. 只有在真的需要时才调工具。闲聊、情绪、你自己的想法，一句工具都别调，直接说话。',
-    '8. 工具返回什么就说什么。工具说没查到，就照实说没有，绝对不许自己编数字、编日期、编我没说过的事。',
-    '9. 记账用工具，不要在回复里写 [[LEDGER:…]] 或 [[DIET:…]]。',
-    '10. 查完就直接用结果回答，不要复述"我调用了 xx 工具"，也不要说"根据查询结果"。像你本来就知道一样说。',
-    '11. 一轮里最多用 1~3 个工具。查一件事就够，不要为了显得勤快把每个工具都试一遍。'
+    '【工具协议】你不能直接调用函数，只能把要做的动作写成下面这种块，一次一块或几块，放在回复最前面：',
+    '```xj-tool',
+    '{"tool":"query_ledger","args":{"range":"week"}}',
+    '```',
+    '写完就停下，等我给你工具结果，再接着说话。不许自己编造工具结果。不需要动手时就不要写这个块。'
   ].join('\n');
 
-  function toolDefs() {
-    return [
-      {
-        type: 'function',
-        function: {
-          name: 'query_ledger',
-          description: '查账。返回某段时间的总额、分类占比和最近几笔明细。用户问花销、花了多少、哪类花得多时用。',
-          parameters: {
-            type: 'object',
-            properties: {
-              range: { type: 'string', enum: ['today', 'week', 'month', 'all'], description: '时间范围' },
-              cat: { type: 'string', description: '可选，只看某一分类：吃饭/零食饮料/娱乐/交通/购物/其他' }
-            },
-            required: ['range']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'add_ledger',
-          description: '记一笔账。用户明确让你记账、或说了金额并要求记下时用。',
-          parameters: {
-            type: 'object',
-            properties: {
-              amount: { type: 'number', description: '金额，单位元，必须大于 0' },
-              cat: { type: 'string', enum: ['吃饭', '零食饮料', '娱乐', '交通', '购物', '其他'] },
-              note: { type: 'string', description: '备注，10 字以内，写清是什么' }
-            },
-            required: ['amount', 'cat']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'query_diet',
-          description: '查最近吃了什么。用户问"今天吃了什么""这几天吃得怎么样"时用。',
-          parameters: {
-            type: 'object',
-            properties: { days: { type: 'number', description: '查最近几天，默认 7' } },
-            required: []
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'add_diet',
-          description: '记一条饮食。用户让你记吃了什么时用。',
-          parameters: {
-            type: 'object',
-            properties: {
-              meal: { type: 'string', enum: ['早', '午饭', '晚饭', '加餐'] },
-              text: { type: 'string', description: '吃了什么，10 字左右，具体一点' }
-            },
-            required: ['meal', 'text']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'fix_ledger',
-          description: '改某笔已经记过的账（金额、分类、备注）。先用 query_ledger 找到那条。',
-          parameters: {
-            type: 'object',
-            properties: {
-              find: { type: 'string', description: '定位那笔：备注里的词，或原来的金额数字' },
-              amount: { type: 'number', description: '改成多少钱，不变就不填' },
-              cat: { type: 'string', description: '改成什么分类，不变就不填' },
-              note: { type: 'string', description: '改成什么备注，不变就不填' }
-            },
-            required: ['find']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'del_ledger',
-          description: '删掉某笔已经记过的账。',
-          parameters: {
-            type: 'object',
-            properties: { find: { type: 'string', description: '定位那笔：备注里的词，或金额数字' } },
-            required: ['find']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'fix_diet',
-          description: '改某条已经记过的饮食（吃了什么、哪一顿）。',
-          parameters: {
-            type: 'object',
-            properties: {
-              find: { type: 'string', description: '定位那条：吃的东西里的词' },
-              text: { type: 'string', description: '改成吃了什么，不变就不填' },
-              meal: { type: 'string', description: '改成哪一顿，不变就不填' }
-            },
-            required: ['find']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'del_diet',
-          description: '删掉某条已经记过的饮食。',
-          parameters: {
-            type: 'object',
-            properties: { find: { type: 'string', description: '定位那条：吃的东西里的词' } },
-            required: ['find']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'search_memory',
-          description: '在长期记忆里搜。问"我以前说过什么""我喜欢什么"这类时先用它，别靠猜。',
-          parameters: {
-            type: 'object',
-            properties: { q: { type: 'string', description: '要搜的关键词或一句话' } },
-            required: ['q']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'fix_memory',
-          description: '改一条记错的记忆。先把用户说的那条搜出来，再用这个改。',
-          parameters: {
-            type: 'object',
-            properties: {
-              find: { type: 'string', description: '要改的那条记忆里的原文片段，够定位就行' },
-              to: { type: 'string', description: '改成什么，写成完整的一句话' }
-            },
-            required: ['find', 'to']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'forget_memory',
-          description: '删掉一条不该记的记忆。',
-          parameters: {
-            type: 'object',
-            properties: {
-              find: { type: 'string', description: '要删的那条记忆里的原文片段' }
-            },
-            required: ['find']
-          }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'get_weather',
-          description: '拿今天当地的天气。用户问天气、出门、带不带伞、穿什么时用。',
-          parameters: { type: 'object', properties: {}, required: [] }
-        }
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'send_mail',
-          description: '给自己发一封邮件。用户让你写总结、写清单、写提醒并发邮件时才用。系统会弹确认框。',
-          parameters: {
-            type: 'object',
-            properties: {
-              subject: { type: 'string', description: '邮件标题，10 字以内' },
-              body: { type: 'string', description: '正文，纯文本，像写给人的话，不要 markdown 符号' }
-            },
-            required: ['subject', 'body']
-          }
-        }
-      }
-    ];
-  }
-
-  function clip(s, n) {
-    s = String(s == null ? '' : s);
-    return s.length > n ? s.slice(0, n) + '…' : s;
-  }
-
-  function sumBy(list, key) {
-    var o = {};
-    list.forEach(function (x) { o[x[key]] = (o[x[key]] || 0) + Number(x.amount || 0); });
-    return o;
-  }
-
-  function dayAgo(n) {
-    var d = new Date();
-    d.setDate(d.getDate() - n);
-    return d;
-  }
-
-  function exec(name, args, ctx) {
-    var B = window.XJBridge;
-    if (!B) return { ok: false, err: '没有桥接，页面没加载好' };
-    try {
-      if (name === 'query_ledger') {
-        var range = args.range || 'week';
-        var all = B.ledger() || [];
-        var since = null;
-        if (range === 'today') since = B.today();
-        else if (range === 'week') since = B.today(dayAgo(6));
-        else if (range === 'month') since = B.today().slice(0, 7);
-        var list = all.filter(function (l) {
-          if (!since) return true;
-          return range === 'month' ? String(l.date).startsWith(since) : String(l.date) >= since;
+  function parseTextCalls(text) {
+    var calls = [];
+    var re = /```(?:xj-tool|json)?\s*([\s\S]*?)```/g, m;
+    while ((m = re.exec(String(text || ''))) !== null) {
+      var raw = m[1].trim();
+      try {
+        var j = JSON.parse(raw);
+        var arr = Array.isArray(j) ? j : [j];
+        arr.forEach(function (x) {
+          if (x && x.tool) calls.push({ id: 'tc' + calls.length, function: { name: String(x.tool), arguments: JSON.stringify(x.args || {}) } });
         });
-        if (args.cat) list = list.filter(function (l) { return l.cat === args.cat; });
-        if (!list.length) return { ok: false, err: '这段时间没有记账记录' };
-        var total = list.reduce(function (a, b) { return a + Number(b.amount || 0); }, 0);
-        var byCat = sumBy(list, 'cat');
-        var detail = list.slice(-8).map(function (l) {
-          return String(l.date).slice(5) + ' ' + l.cat + ' ' + l.amount + ' 元' + (l.note ? '(' + l.note + ')' : '');
-        }).join('；');
-        return {
-          ok: true,
-          range: range, count: list.length, total: Math.round(total * 100) / 100,
-          byCat: Object.keys(byCat).map(function (k) { return k + ' ' + Math.round(byCat[k] * 100) / 100; }).join('、'),
-          recent: detail
-        };
-      }
-      if (name === 'add_ledger') {
-        var amt = Math.round(Number(args.amount) * 100) / 100;
-        if (!(amt > 0)) return { ok: false, err: '金额不对' };
-        var cat = B.normCat(args.cat, args.note);
-        var okAdd = B.addLedger(amt, cat, String(args.note || '').slice(0, 20));
-        if (!okAdd) return { ok: false, err: '金额超出范围，没记' };
-        return { ok: true, amount: amt, cat: cat, note: args.note || '' };
-      }
-      if (name === 'query_diet') {
-        var days = Math.max(1, Math.min(30, Number(args.days) || 7));
-        var log = B.diet() || [];
-        var from = B.today(dayAgo(days - 1));
-        var rows = log.filter(function (x) { return String(x.date) >= from; });
-        if (!rows.length) return { ok: false, err: '这几天没有饮食记录' };
-        return {
-          ok: true, days: days, count: rows.length,
-          list: rows.slice(-16).map(function (x) { return String(x.date).slice(5) + ' ' + x.meal + ' ' + x.text; }).join('；')
-        };
-      }
-      if (name === 'add_diet') {
-        var meal = String(args.meal || '').trim() || '加餐';
-        var txt = String(args.text || '').trim().slice(0, 40);
-        if (!txt) return { ok: false, err: '没写吃了什么' };
-        B.addDiet(meal, txt);
-        return { ok: true, meal: meal, text: txt };
-      }
-      if (name === 'fix_ledger') {
-        var fl = String(args.find || '').trim();
-        if (!fl) return { ok: false, err: '没给要找的那笔' };
-        var patch = {};
-        if (args.amount !== undefined && args.amount !== null && args.amount !== '') {
-          var na = Math.round(Number(args.amount) * 100) / 100;
-          if (!(na > 0)) return { ok: false, err: '新金额不对' };
-          patch.amount = na;
-        }
-        if (args.cat) patch.cat = B.normCat(args.cat, args.find);
-        if (args.note) patch.note = String(args.note).slice(0, 20);
-        if (!Object.keys(patch).length) return { ok: false, err: '没说要改成什么' };
-        return B.fixLedger ? B.fixLedger(fl, patch) : { ok: false, err: '页面没提供改账接口' };
-      }
-      if (name === 'del_ledger') {
-        var dl = String(args.find || '').trim();
-        if (!dl) return { ok: false, err: '没给要找的那笔' };
-        return B.delLedger ? B.delLedger(dl) : { ok: false, err: '页面没提供删账接口' };
-      }
-      if (name === 'fix_diet') {
-        var fd = String(args.find || '').trim();
-        if (!fd) return { ok: false, err: '没给要找的那条' };
-        var dp = {};
-        if (args.text) dp.text = String(args.text).trim().slice(0, 40);
-        if (args.meal) dp.meal = String(args.meal).trim().slice(0, 6);
-        if (!Object.keys(dp).length) return { ok: false, err: '没说要改成什么' };
-        return B.fixDiet ? B.fixDiet(fd, dp) : { ok: false, err: '页面没提供改饮食接口' };
-      }
-      if (name === 'del_diet') {
-        var dd = String(args.find || '').trim();
-        if (!dd) return { ok: false, err: '没给要找的那条' };
-        return B.delDiet ? B.delDiet(dd) : { ok: false, err: '页面没提供删饮食接口' };
-      }
-      if (name === 'search_memory') {
-        var q = String(args.q || '').trim();
-        var mem = B.memories() || [];
-        if (!q) return { ok: false, err: '没给关键词' };
-        var hits = mem.filter(function (m) {
-          return m.text && (B.overlap ? B.overlap(m.text + ' ' + (m.topic || ''), q) > 0 : String(m.text).indexOf(q) >= 0);
-        }).slice(0, 8);
-        if (!hits.length) return { ok: false, err: '记忆里没搜到相关的事' };
-        return { ok: true, found: hits.map(function (m) { return '[' + (m.topic || '其他') + '] ' + m.text; }).join('；') };
-      }
-      if (name === 'fix_memory') {
-        var fq = String(args.find || '').trim();
-        var to = String(args.to || '').trim();
-        if (!fq || !to) return { ok: false, err: '要给出旧内容和新内容' };
-        return B.memFix ? B.memFix(fq, to) : { ok: false, err: '页面没提供改记忆的接口' };
-      }
-      if (name === 'forget_memory') {
-        var dq = String(args.find || '').trim();
-        if (!dq) return { ok: false, err: '要给出要删的内容' };
-        return B.memForget ? B.memForget(dq) : { ok: false, err: '页面没提供删记忆的接口' };
-      }
-      if (name === 'get_weather') {
-        var w = B.weather();
-        if (!w) return { ok: false, err: '天气没取到' };
-        return { ok: true, weather: w, date: B.today() };
-      }
-      if (name === 'send_mail') {
-        return { ok: false, err: 'EMAIL_NEEDS_CONFIRM' };
-      }
-      return { ok: false, err: '不认识的工具：' + name };
-    } catch (e) {
-      return { ok: false, err: String(e && e.message || e) };
+      } catch (e) {}
     }
+    return calls;
   }
 
-  function emit(ctx, step) {
-    if (typeof ctx.onStep === 'function') {
-      try { ctx.onStep(step); } catch (e) {}
-    }
+  function stripTextCalls(text) {
+    return String(text || '').replace(/```(?:xj-tool)?\s*[\s\S]*?```/g, '').trim();
   }
 
+  /* ---------- 主循环 ---------- */
   async function run(ctx) {
-    var B = window.XJBridge;
-    var maxSteps = Math.max(1, Math.min(8, Number(ctx.maxSteps) || 4));
+    ctx = ctx || {};
+    var toolsObj = T();
+    if (!toolsObj) throw new Error('agent-tools.js 没加载，工具表是空的');
+    var list = toolsObj.defs({ enabledOnly: true });
+    var maxSteps = Math.max(1, Math.min(10, Number(ctx.maxSteps) || 4));
     var base = String(ctx.base || '').replace(/\/$/, '');
-    var msgs = [{ role: 'system', content: ctx.sys + AGENT_RULES }].concat(ctx.history || []);
+    var msgs = [{ role: 'system', content: String(ctx.sys || '') + buildRules(list) }].concat(ctx.history || []);
     var steps = [];
     var used = [];
     var text = '';
-    var tools = toolDefs();
+    var nativeMode = SUPPORT.ok !== false;
+
+    function emit(phase, data) {
+      if (typeof ctx.onStep === 'function') { try { ctx.onStep(Object.assign({ phase: phase }, data || {})); } catch (e) {} }
+    }
+    function checkAbort() {
+      if (ctx.signal && ctx.signal.aborted) { var e = new Error('已中止'); e.aborted = true; throw e; }
+    }
 
     async function callModel(withTools, forceText) {
+      checkAbort();
       var body = { model: ctx.model, messages: msgs, temperature: Number(ctx.temp) || 0.7 };
-      if (withTools) { body.tools = tools; body.tool_choice = 'auto'; }
+      if (withTools && list.length) { body.tools = list; body.tool_choice = 'auto'; }
       if (forceText) { body.tool_choice = 'none'; }
-      var r = await fetch(base + '/chat/completions', {
+      var init = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + ctx.key },
         body: JSON.stringify(body)
-      });
+      };
+      if (ctx.signal) init.signal = ctx.signal;
+      var r = await fetch(base + '/chat/completions', init);
       if (!r.ok) {
-        var t = '';
-        try { t = await r.text(); } catch (e) {}
+        var t = ''; try { t = await r.text(); } catch (e) {}
         var err = new Error('HTTP ' + r.status + '：' + String(t).slice(0, 140));
-        err.status = r.status;
-        err.body = t;
+        err.status = r.status; err.body = t;
         throw err;
       }
       var j = await r.json();
-      if (j && j.error) {
-        var e2 = new Error(j.error.message || '接口报错');
-        e2.body = JSON.stringify(j.error);
-        throw e2;
-      }
+      if (j && j.error) { var e2 = new Error(j.error.message || '接口报错'); e2.body = JSON.stringify(j.error); throw e2; }
       return j.choices && j.choices[0] && j.choices[0].message;
+    }
+
+    async function execCall(c) {
+      var nm = c.function && c.function.name;
+      var args = {};
+      try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) { args = {}; }
+      emit('run', { tool: nm, args: args });
+      var out = await toolsObj.run(nm, args, ctx);
+      if (used.indexOf(nm) < 0) used.push(nm);
+      var step = { tool: nm, args: args, out: out, at: Date.now() };
+      steps.push(step);
+      emit('done', step);
+      return step;
     }
 
     try {
       for (var i = 0; i < maxSteps; i++) {
-        var m = await callModel(true);
+        checkAbort();
+        var m = await callModel(nativeMode && list.length > 0, false);
         if (!m) throw new Error('模型没有返回内容');
-        SUPPORT.ok = true;
-        var calls = m.tool_calls || [];
-        if (!calls.length) {
+        SUPPORT.ok = nativeMode;
+
+        var calls = (m.tool_calls || []).slice();
+        if (!calls.length && nativeMode === false) calls = parseTextCalls(m.content);
+        if (!calls.length && nativeMode) {
+          // 原生模式但模型没用工具：可能是它觉得不需要，直接当最终答复
           text = String(m.content || '').trim();
           break;
         }
-        msgs.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
-        for (var k = 0; k < calls.length; k++) {
-          var c = calls[k];
+        if (!calls.length) { text = String(m.content || '').trim(); break; }
+
+        if (!nativeMode) {
+          msgs.push({ role: 'assistant', content: String(m.content || '') });
+        } else {
+          msgs.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
+        }
+
+        /* 同一批工具：只读/本地写的并行，对外发送的串行（要逐个确认） */
+        var parallel = [], serial = [];
+        calls.forEach(function (c) {
           var nm = c.function && c.function.name;
-          var rawArgs = c.function && c.function.arguments;
-          var args = {};
-          try { args = JSON.parse(rawArgs || '{}'); } catch (e) { args = {}; }
-          var out;
-          if (nm === 'send_mail') {
-            var okSend = B.confirmSend ? await B.confirmSend(String(args.subject || '小机')) : false;
-            if (okSend) {
-              try {
-                await B.mail(String(args.subject || '小机'), String(args.body || ''));
-                out = { ok: true, sent: true };
-              } catch (e) { out = { ok: false, err: '发送失败：' + String(e && e.message || e) }; }
-            } else {
-              out = { ok: false, err: '主人没确认，这封不发。你要如实说没发出去。' };
-            }
-          } else {
-            out = exec(nm, args, ctx);
-          }
-          if (used.indexOf(nm) < 0) used.push(nm);
-          var step = { tool: nm, args: args, out: out, at: Date.now() };
-          steps.push(step);
-          emit(ctx, step);
-          msgs.push({
-            role: 'tool',
-            tool_call_id: c.id,
-            content: clip(JSON.stringify(out), 700)
-          });
+          var def = toolsObj.get(nm);
+          (def && def.tier >= 2 ? serial : parallel).push(c);
+        });
+
+        var results = [];
+        if (parallel.length) {
+          var outs = await Promise.all(parallel.map(function (c) { return execCall(c); }));
+          results = results.concat(outs);
+        }
+        for (var s = 0; s < serial.length; s++) results.push(await execCall(serial[s]));
+
+        results.forEach(function (st, idx) {
+          var c = (parallel[idx] || serial[idx - parallel.length]);
+          var payload = clip(JSON.stringify(st.out), 900);
+          if (!nativeMode) { msgs.push({ role: 'user', content: '[工具结果 ' + st.tool + '] ' + payload }); }
+          else { msgs.push({ role: 'tool', tool_call_id: c.id, content: payload }); }
+        });
+
+        if (i === maxSteps - 1 && !text) {
+          // 步数用尽，强行收口
+          var last = await callModel(nativeMode && list.length > 0, true);
+          text = String((last && last.content) || '').trim();
         }
       }
       if (!text) {
-        var m2 = await callModel(false, true);
+        var m2 = await callModel(nativeMode && list.length > 0, true);
         text = String((m2 && m2.content) || '').trim();
       }
       if (!text) text = steps.length ? '办好了。' : '';
-      return { ok: true, text: text, steps: steps, tools: used };
+      return { ok: true, mode: nativeMode ? 'native' : 'text', text: text, steps: steps, tools: used };
     } catch (e) {
+      if (e && e.aborted) return { ok: false, aborted: true, text: '', steps: steps, tools: used };
+
       var looksNoTool = e && e.body && /tool|function|tools/i.test(e.body);
-      if (looksNoTool || (e && (e.status === 400 || e.status === 422))) {
+      var likelyUnsupported = looksNoTool || (e && (e.status === 400 || e.status === 422 || e.status === 404));
+      if (likelyUnsupported && nativeMode) {
+        // 第一次失败：切成文本协议再走一遍，别整轮退化成纯聊天
+        nativeMode = false;
         SUPPORT.ok = false;
-        var err = new Error('这个模型不支持工具调用');
-        err.noTool = true;
-        throw err;
+        SUPPORT.mode = 'text';
+        var msgs2 = [{ role: 'system', content: String(ctx.sys || '') + buildRules(list) + TEXT_RULES }].concat(ctx.history || []);
+        msgs = msgs2;
+        steps = []; used = [];
+        try {
+          var m3 = await callModel(false, false);
+          var calls2 = parseTextCalls(m3 && m3.content);
+          if (calls2.length) {
+            msgs.push({ role: 'assistant', content: String((m3 && m3.content) || '') });
+            for (var k = 0; k < calls2.length; k++) {
+              var st = await execCall(calls2[k]);
+              msgs.push({ role: 'user', content: '[工具结果 ' + st.tool + '] ' + clip(JSON.stringify(st.out), 900) });
+            }
+            var m4 = await callModel(false, true);
+            return { ok: true, mode: 'text', text: String((m4 && m4.content) || '').trim() || '办好了。', steps: steps, tools: used };
+          }
+          return { ok: true, mode: 'text', text: String((m3 && m3.content) || '').trim(), steps: [], tools: [] };
+        } catch (e3) {
+          var err3 = new Error('这个模型不支持工具调用');
+          err3.noTool = true; err3.cause = e3;
+          throw err3;
+        }
       }
       throw e;
     }
@@ -452,7 +227,8 @@
   window.XJAgent = {
     run: run,
     support: function () { return SUPPORT.ok; },
-    resetSupport: function () { SUPPORT.ok = null; },
-    tools: toolDefs
+    mode: function () { return SUPPORT.mode; },
+    resetSupport: function () { SUPPORT.ok = null; SUPPORT.mode = 'native'; },
+    tools: function () { return T() ? T().defs({ enabledOnly: true }) : []; }
   };
 })();

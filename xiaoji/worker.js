@@ -43,9 +43,11 @@ export default {
     if (url.pathname === '/api/snapshot') return snapshotApi(request, env);
     if (url.pathname === '/api/brief') return briefApi(request, env);
     if (url.pathname === '/api/ctx') return ctxApi(request);
-    if (url.pathname === '/feishu') return feishuApi(request, env, ctx);
-    if (url.pathname === '/api/fs') return fsCfgApi(request, env);
-    if (url.pathname === '/api/fs-push') return fsPushApi(request, env);
+    if (url.pathname === '/api/search') return searchApi(request, env, url);
+    if (url.pathname === '/api/proxy') return proxyApi(request, env, url);
+    if (url.pathname === '/api/agent') return agentApi(request, env);
+    if (url.pathname === '/api/tools') return toolsApi(request);
+    if (url.pathname === '/api/job') return jobApi(request, env, url);
     const res = await env.ASSETS.fetch(request);
     const ct = res.headers.get('content-type') || '';
     if (ct.indexOf('text/html') >= 0) {
@@ -284,187 +286,369 @@ async function nightDiary(env) {
 }
 
 
-/* ================= 飞书 ================= */
-async function readFS(env) {
-  try { return JSON.parse(await env.XJ_KV.get('fs') || '{}'); } catch (e) { return {}; }
+/* ================= 通用能力层：代理 / 搜索 / 服务端 Agent =================
+   这一层给两处共用：网页里的工具、定时任务。
+   设计原则：
+   - 代理只放行 http(s)，默认挡内网地址（除非 env.ALLOW_PRIVATE === '1'）
+   - 搜索先看有没有配 key（SEARCH_KEY + SEARCH_PROVIDER），没有就用公开页面兜底
+   - 服务端 Agent 的工具表跟网页端同名同义，但只做服务端能做的事（发信、定时、联网）
+*/
+
+function corsAny() {
+  return {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'content-type',
+  };
 }
-async function readFsLog(env) {
-  try { const v = JSON.parse(await env.XJ_KV.get('fslog') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
-}
-async function writeFsLog(env, list) {
-  await env.XJ_KV.put('fslog', JSON.stringify(list.slice(-20)));
+function jsonC(obj, status) {
+  return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...corsAny() } });
 }
 
-async function fsConfigApi(request, env) {
+const PRIVATE_HOST = /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[::1\]|.*\.local$)/i;
+
+function parseTarget(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch (e) { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  return u;
+}
+
+function htmlToText(h) {
+  return String(h || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function proxyApi(request, env, url) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: corsAny() });
+  let opt = {};
   if (request.method === 'GET') {
-    const fs = await readFS(env);
-    return json({ ok: true, configured: !!(fs.appId && fs.appSecret), appId: fs.appId || '', hook: !!fs.webhook }, 200, request);
+    opt = { url: url.searchParams.get('url'), method: 'GET', type: url.searchParams.get('type') || 'text', max: Number(url.searchParams.get('max') || 4000) };
+  } else {
+    try { opt = await request.json(); } catch (e) { return jsonC({ ok: false, error: 'bad json' }, 400); }
+    opt.type = opt.type || 'json';
   }
-  if (request.method === 'POST') {
-    let body = {};
-    try { body = await request.json(); } catch (e) {}
-    const old = await readFS(env);
-    const next = {
-      appId: String(body.appId || old.appId || '').trim(),
-      appSecret: String(body.appSecret || old.appSecret || '').trim(),
-      verifyToken: String(body.verifyToken || old.verifyToken || '').trim(),
-      encryptKey: String(body.encryptKey || old.encryptKey || '').trim(),
-      webhook: String(body.webhook || old.webhook || '').trim(),
-    };
-    await env.XJ_KV.put('fs', JSON.stringify(next));
-    if (next.appSecret !== old.appSecret) await env.XJ_KV.delete('fsToken');
-    return json({ ok: true }, 200, request);
+  const target = parseTarget(opt.url);
+  if (!target) return jsonC({ ok: false, error: '只支持 http/https 地址' }, 400);
+  if (env.ALLOW_PRIVATE !== '1' && PRIVATE_HOST.test(target.hostname)) {
+    return jsonC({ ok: false, error: '内网地址被挡了：要放开就在 Worker 里加 ALLOW_PRIVATE=1' }, 403);
   }
-  return json({ ok: false, error: 'method' }, 405, request);
+  const method = String(opt.method || 'GET').toUpperCase();
+  const headers = Object.assign({}, opt.headers || {});
+  delete headers['host']; delete headers['content-length'];
+  if (!headers['user-agent'] && !headers['User-Agent']) headers['user-agent'] = 'Mozilla/5.0 (Xiaoji/2.0)';
+  const init = { method, headers, redirect: 'follow' };
+  if (method !== 'GET' && method !== 'HEAD' && opt.body) init.body = typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body);
+  let r;
+  try {
+    r = await fetch(target.toString(), init);
+  } catch (e) {
+    return jsonC({ ok: false, error: '请求失败：' + String(e && e.message || e).slice(0, 160) }, 502);
+  }
+  const ct = r.headers.get('content-type') || '';
+  let text = '';
+  try { text = (await r.text()).slice(0, 200000); } catch (e) {}
+  const wantText = opt.type === 'text' || /text\/html|text\/plain|application\/xml/i.test(ct);
+  const max = Math.max(200, Math.min(8000, Number(opt.max) || 4000));
+  if (wantText && /html/i.test(ct)) text = htmlToText(text).slice(0, max);
+  else if (wantText) text = String(text).slice(0, max);
+  return jsonC({ ok: r.ok, status: r.status, contentType: ct, text: String(text).slice(0, max) }, 200);
 }
 
-/* 群机器人推送：只发不收，零权限 */
-async function fsPushApi(request, env) {
-  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
-  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
-  const fs = await readFS(env);
-  if (!fs.webhook) return json({ ok: false, error: '还没配群机器人 webhook' }, 400, request);
+/* ---- 搜索：有 key 用 key，没 key 抓公开结果页 ---- */
+async function searchApi(request, env, url) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: corsAny() });
+  const q = String(url.searchParams.get('q') || '').slice(0, 120);
+  const n = Math.max(1, Math.min(8, Number(url.searchParams.get('n') || 5)));
+  if (!q) return jsonC({ ok: false, error: 'q required' }, 400);
+
+  const key = env.SEARCH_KEY || '';
+  const provider = (env.SEARCH_PROVIDER || '').toLowerCase();
+
+  if (key && (provider === 'serper' || !provider)) {
+    try {
+      const r = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': key, 'content-type': 'application/json' },
+        body: JSON.stringify({ q, num: n }),
+      });
+      const j = await r.json();
+      const items = (j.organic || []).slice(0, n).map(x => ({ title: x.title, url: x.link, snippet: x.snippet }));
+      if (items.length) return jsonC({ ok: true, source: 'serper', results: items }, 200);
+    } catch (e) {}
+  }
+  if (key && provider === 'tavily') {
+    try {
+      const r = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ api_key: key, query: q, max_results: n }),
+      });
+      const j = await r.json();
+      const items = (j.results || []).slice(0, n).map(x => ({ title: x.title, url: x.url, snippet: x.content }));
+      if (items.length) return jsonC({ ok: true, source: 'tavily', results: items }, 200);
+    } catch (e) {}
+  }
+
+  // 兜底一：DuckDuckGo lite
+  try {
+    const r = await fetch('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q), {
+      headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'accept-language': 'zh-CN,zh;q=0.9' },
+    });
+    const h = await r.text();
+    const items = [];
+    const re = /<a[^>]+href="([^"]+)"[^>]*class=['"]result-link['"][^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(h)) && items.length < n) {
+      items.push({ title: htmlToText(m[2]), url: m[1].startsWith('//') ? 'https:' + m[1] : m[1], snippet: '' });
+    }
+    if (items.length) return jsonC({ ok: true, source: 'ddg', results: items }, 200);
+  } catch (e) {}
+
+  // 兜底二：Bing
+  try {
+    const r = await fetch('https://www.bing.com/search?q=' + encodeURIComponent(q) + '&setlang=zh-CN', {
+      headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36', 'accept-language': 'zh-CN,zh;q=0.9' },
+    });
+    const h = await r.text();
+    const items = [];
+    const blocks = h.split(/<li class="b_algo"/).slice(1);
+    for (const b of blocks) {
+      if (items.length >= n) break;
+      const a = /<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(b);
+      if (!a) continue;
+      const p = /<p[^>]*>([\s\S]*?)<\/p>/.exec(b);
+      items.push({ title: htmlToText(a[2]), url: a[1], snippet: p ? htmlToText(p[1]).slice(0, 220) : '' });
+    }
+    if (items.length) return jsonC({ ok: true, source: 'bing', results: items }, 200);
+  } catch (e) {}
+
+  return jsonC({ ok: false, error: '搜索没结果：可以给 Worker 加 SEARCH_KEY（Serper 或 Tavily）' }, 200);
+}
+
+/* ---- 服务端 Agent：工具表 ---- */
+function serverToolDefs() {
+  return [
+    { type: 'function', function: { name: 'get_weather', description: '拿今天的天气。', parameters: { type: 'object', properties: {}, required: [] } } },
+    { type: 'function', function: { name: 'web_search', description: '上网搜一次，返回标题+链接+摘要。', parameters: { type: 'object', properties: { q: { type: 'string', description: '搜索词' } }, required: ['q'] } } },
+    { type: 'function', function: { name: 'read_url', description: '读一个网页的正文。', parameters: { type: 'object', properties: { url: { type: 'string', description: '完整网址' } }, required: ['url'] } } },
+    { type: 'function', function: { name: 'send_mail', description: '给主人发一封邮件。', parameters: { type: 'object', properties: { subject: { type: 'string' }, body: { type: 'string' } }, required: ['subject', 'body'] } } },
+    {
+      type: 'function', function: {
+        name: 'schedule_reminder',
+        description: '定一个到点发邮件提醒的任务。',
+        parameters: { type: 'object', properties: { in_minutes: { type: 'number' }, subject: { type: 'string' }, text: { type: 'string' } }, required: ['in_minutes', 'subject', 'text'] }
+      }
+    },
+    { type: 'function', function: { name: 'remember', description: '把一件值得记住的事写进长期记忆。', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } } },
+    { type: 'function', function: { name: 'list_memory', description: '看最近记下的几件事。', parameters: { type: 'object', properties: {}, required: [] } } }
+  ];
+}
+
+async function serverTool(env, name, a) {
+  if (name === 'get_weather') {
+    const w = await getWeather();
+    return w ? { ok: true, weather: w } : { ok: false, err: '天气没取到' };
+  }
+  if (name === 'web_search') {
+    const u = new URL('https://x/api/search?q=' + encodeURIComponent(String(a.q || '')) + '&n=5');
+    const fakeReq = new Request('https://x/api/search?q=' + encodeURIComponent(String(a.q || '')) + '&n=5', { headers: { origin: 'https://x' } });
+    const res = await searchApi(fakeReq, env, u);
+    const j = await res.json();
+    if (!j.ok || !j.results || !j.results.length) return { ok: false, err: '没搜到结果' };
+    return { ok: true, results: j.results.map(x => '· ' + x.title + '\n  ' + x.url + '\n  ' + String(x.snippet || '').slice(0, 140)).join('\n') };
+  }
+  if (name === 'read_url') {
+    const t = parseTarget(a.url);
+    if (!t) return { ok: false, err: '地址不对' };
+    if (env.ALLOW_PRIVATE !== '1' && PRIVATE_HOST.test(t.hostname)) return { ok: false, err: '内网地址被挡' };
+    try {
+      const r = await fetch(t.toString(), { headers: { 'user-agent': 'Mozilla/5.0 (Xiaoji/2.0)' } });
+      const h = await r.text();
+      return { ok: true, text: htmlToText(h).slice(0, 4000) };
+    } catch (e) { return { ok: false, err: '抓不到：' + String(e).slice(0, 100) }; }
+  }
+  if (name === 'send_mail') {
+    const cfg = await readCfg(env);
+    if (!cfg.to) return { ok: false, err: '没配收信邮箱' };
+    const ok = await sendMail(env, cfg.to, String(a.subject || '小机'), String(a.body || ''));
+    return ok ? { ok: true, sent: true } : { ok: false, err: '发信失败' };
+  }
+  if (name === 'schedule_reminder') {
+    const cfg = await readCfg(env);
+    if (!cfg.to) return { ok: false, err: '没配收信邮箱' };
+    const at = Date.now() + Math.max(1, Number(a.in_minutes) || 10) * 60000;
+    const list = await readQueue(env);
+    list.push({ id: Math.random().toString(36).slice(2, 9), at, to: cfg.to, subject: a.subject || '小机', text: a.text || '', auto: false, hint: '' });
+    await env.XJ_KV.put('queue', JSON.stringify(list.slice(-50)));
+    return { ok: true, at: new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') + '（北京）' };
+  }
+  if (name === 'remember') {
+    const snap = await readSnap(env);
+    snap.mem = (snap.mem || []).concat([String(a.text || '').slice(0, 120)]).slice(-40);
+    await env.XJ_KV.put('snap', JSON.stringify(snap));
+    return { ok: true };
+  }
+  if (name === 'list_memory') {
+    const snap = await readSnap(env);
+    const mem = (snap.mem || []).slice(-12);
+    return mem.length ? { ok: true, list: mem.join('；') } : { ok: false, err: '还没记过什么' };
+  }
+  return { ok: false, err: '不认识的工具：' + name };
+}
+
+/* 服务端多步循环：定时任务和 /api/agent 都走这里；模型不支持工具就直接 compose 兜底 */
+async function runServerAgent(env, userText, opt) {
+  opt = opt || {};
+  const cfg = await readCfg(env);
+  if (!cfg.base || !cfg.key || !cfg.model) return '';
+  const snap = await readSnap(env);
+  const mem = (snap.mem || []).slice(-12).map(m => '- ' + m).join('\n');
+  const recent = (snap.recent || []).slice(-6).map(m => (m.role === 'user' ? '我：' : '小机：') + String(m.content || '').slice(0, 60)).join('\n');
+  const sys = '你是"小机"。' + (opt.style || '说话短、平、淡，像发微信。')
+    + (cfg.persona ? '\n设定：' + cfg.persona : '')
+    + (mem ? '\n你记得：\n' + mem : '')
+    + (recent ? '\n最近聊过：\n' + recent : '')
+    + '\n你可以动手：查天气、联网搜、读网页、发邮件、定提醒、记事。需要时直接调工具，查到什么说什么，不许编。不需要就别调。'
+    + '\n现在是 ' + new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') + '（北京）。';
+
+  let msgs = [{ role: 'system', content: sys }, { role: 'user', content: userText }];
+  const tools = serverToolDefs();
+  let text = '';
+  try {
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: cfg.model, temperature: 0.75, max_tokens: 500, messages: msgs, tools, tool_choice: 'auto' }),
+      });
+      if (!r.ok) return '';
+      const j = await r.json();
+      if (j.error) return '';
+      const m = j.choices && j.choices[0] && j.choices[0].message;
+      if (!m) return '';
+      const calls = m.tool_calls || [];
+      if (!calls.length) { text = String(m.content || '').trim(); break; }
+      msgs.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
+      for (const c of calls) {
+        let args = {};
+        try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) {}
+        const out = await serverTool(env, c.function && c.function.name, args);
+        msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(out).slice(0, 800) });
+      }
+    }
+    if (!text) {
+      const r2 = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: cfg.model, temperature: 0.75, max_tokens: 400, messages: msgs }),
+      });
+      const j2 = await r2.json();
+      text = String((j2.choices && j2.choices[0] && j2.choices[0].message && j2.choices[0].message.content) || '').trim();
+    }
+    return text.replace(/\[\[[^\]]+\]\]/g, '').split(/\|\|\|/).map(x => x.trim()).filter(Boolean).slice(0, 2).join('\n').slice(0, 500);
+  } catch (e) {
+    return '';
+  }
+}
+
+async function agentApi(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: corsAny() });
+  if (request.method !== 'POST') return jsonC({ ok: false, error: 'method' }, 405);
   let body = {};
   try { body = await request.json(); } catch (e) {}
-  const text = String(body.text || '').trim();
-  if (!text) return json({ ok: false, error: 'empty' }, 400, request);
-  try {
-    const r = await fetch(fs.webhook, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text } }),
-    });
-    const t = await r.text();
-    return json({ ok: r.ok, resp: t.slice(0, 200) }, r.ok ? 200 : 502, request);
-  } catch (e) {
-    return json({ ok: false, error: String(e).slice(0, 120) }, 502, request);
+  const text = String(body.text || '').slice(0, 2000);
+  if (!text) return jsonC({ ok: false, error: 'empty' }, 400);
+  const out = await runServerAgent(env, text);
+  return jsonC({ ok: !!out, text: out }, 200);
+}
+
+function toolsApi(request) {
+  return new Response(JSON.stringify({ ok: true, tools: serverToolDefs().map(t => ({ name: t.function.name, desc: t.function.description })) }), {
+    headers: { 'content-type': 'application/json', ...corsAny() },
+  });
+}
+
+/* ================= 远程施工队列 =================
+   网页里的下单，手机上的 xj-bridge 来干（写文件、跑检查器、dsh plugin add）。
+   为什么不用页面直连 127.0.0.1：站点是 https，浏览器会按 mixed content 拦掉。
+   所以做成「页面投单 → 桥轮询领 → 干完回写 → 页面看结果」。
+   需要 secret：BRIDGE_TOKEN（和桥上的 XJ_BRIDGE_TOKEN 相同）。
+*/
+
+async function readJobs(env) {
+  try { const v = JSON.parse(await env.XJ_KV.get('jobs') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+async function writeJobs(env, list) {
+  await env.XJ_KV.put('jobs', JSON.stringify(list.slice(-20)));
+}
+
+function jobTokenOk(env, t) {
+  return !!env.BRIDGE_TOKEN && String(t || '') === String(env.BRIDGE_TOKEN);
+}
+
+async function jobApi(request, env, url) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: corsAny() });
+  const q = url.searchParams;
+
+  // 桥领任务
+  if (request.method === 'GET' && q.get('claim')) {
+    if (!jobTokenOk(env, q.get('token'))) return jsonC({ ok: false, error: 'token' }, 401);
+    const list = await readJobs(env);
+    const job = list.find(x => x.state === 'pending');
+    if (!job) return jsonC({ ok: true, job: null }, 200);
+    job.state = 'running';
+    job.claimedAt = Date.now();
+    await writeJobs(env, list);
+    return jsonC({ ok: true, job: { id: job.id, payload: job.payload } }, 200);
   }
-}
 
-async function fsToken(env, fs) {
-  const cached = await env.XJ_KV.get('fsToken');
-  if (cached) return cached;
-  if (!fs.appId || !fs.appSecret) return '';
-  try {
-    const r = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ app_id: fs.appId, app_secret: fs.appSecret }),
-    });
-    const j = await r.json();
-    if (j.tenant_access_token) {
-      const ttl = Math.max(60, (j.expire || 7200) - 300);
-      await env.XJ_KV.put('fsToken', j.tenant_access_token, { expirationTtl: ttl });
-      return j.tenant_access_token;
-    }
-  } catch (e) {}
-  return '';
-}
-
-async function fsSendText(env, fs, chatId, text) {
-  const tk = await fsToken(env, fs);
-  if (!tk) return false;
-  try {
-    const r = await fetch('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id', {
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + tk, 'content-type': 'application/json' },
-      body: JSON.stringify({ receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: String(text).slice(0, 3000) }) }),
-    });
-    return r.ok;
-  } catch (e) { return false; }
-}
-
-/* 飞书这一路单独一套上下文，不去覆盖网页上传的 snap */
-async function composeFeishu(env, text) {
-  const cfg = await readCfg(env);
-  const snap = await readSnap(env);
-  const log = await readFsLog(env);
-  if (!cfg.base || !cfg.key || !cfg.model) return '';
-  const mem = (snap.mem || []).slice(-12).map(m => '- ' + m).join('\n');
-  const webRecent = (snap.recent || []).slice(-4).map(m => (m.role === 'user' ? '我：' : '小机：') + String(m.content || '').slice(0, 60)).join('\n');
-  const fsRecent = log.slice(-10).map(m => (m.role === 'user' ? '我：' : '小机：') + String(m.content || '').slice(0, 60)).join('\n');
-  const sys = '你是"小机"，一个陪主人聊天的小机器人。说话短、平、淡，不夸张、不说教、不用书面语，不要标题、不要分点、不要署名。'
-    + '现在是在飞书里跟我说话，回复要像发微信一样自然，一条别太长。'
-    + (cfg.persona ? '\n你的设定：' + cfg.persona : '')
-    + (mem ? '\n你记得的事：\n' + mem : '')
-    + (webRecent ? '\n刚才在网页那边聊过：\n' + webRecent : '')
-    + (fsRecent ? '\n在飞书这边刚聊过：\n' + fsRecent : '')
-    + (snap.bal ? '\n你手上还有 ' + Math.round(snap.bal) + ' 贝。' : '')
-    + '\n现在是 ' + new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') + '（北京时间，' + ['日','一','二','三','四','五','六'][new Date(Date.now() + 8 * 3600 * 1000).getUTCDay()] + '）。';
-  try {
-    const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature: 0.8,
-        max_tokens: 400,
-        messages: [{ role: 'system', content: sys }, { role: 'user', content: text }],
-      }),
-    });
-    const j = await r.json();
-    let t = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-    if (!t) return '';
-    t = String(t).replace(/\[\[[^\]]+\]\]/g, '')
-      .split(/\|\|\|/).map(x => x.trim()).filter(Boolean).slice(0, 2).join('\n');
-    return t.slice(0, 400);
-  } catch (e) { return ''; }
-}
-
-async function feishuHandle(env, ev) {
-  const msg = ev.message || {};
-  if (!msg.message_id || msg.message_type !== 'text') return;
-  let content = {};
-  try { content = JSON.parse(msg.content || '{}'); } catch (e) {}
-  const raw = String(content.text || '');
-  const hadAt = /@_user_\d+|@_all/.test(raw);
-  const text = raw.replace(/@_user_\d+/g, '').replace(/@_all/g, '').trim();
-  const isGroup = msg.chat_type === 'group';
-  if (isGroup && !hadAt) return;          // 群里只有被 @ 才回
-  const ask = text || '（只是点了你一下）';
-  const reply = await composeFeishu(env, ask);
-  if (!reply) return;
-  const fs = await readFS(env);
-  const okSent = await fsSendText(env, fs, msg.chat_id, reply);
-  if (okSent) {
-    const log = await readFsLog(env);
-    log.push({ role: 'user', content: ask, at: Date.now() });
-    log.push({ role: 'assistant', content: reply, at: Date.now() });
-    await writeFsLog(env, log);
+  // 查结果
+  if (request.method === 'GET' && q.get('id')) {
+    const raw = await env.XJ_KV.get('jobres:' + q.get('id'));
+    if (!raw) return jsonC({ ok: true, pending: true }, 200);
+    let res = {};
+    try { res = JSON.parse(raw); } catch (e) {}
+    return jsonC({ ok: true, done: true, result: res }, 200);
   }
-}
 
-async function feishuApi(request, env, ctx) {
-  if (request.method !== 'POST') return new Response('ok');
+  // 看桥还活着没
+  if (request.method === 'GET') {
+    const list = await readJobs(env);
+    const last = list.reduce((a, x) => Math.max(a, x.claimedAt || 0), 0);
+    return jsonC({ ok: true, pending: list.filter(x => x.state === 'pending').length, lastClaim: last || null }, 200);
+  }
+
+  if (request.method !== 'POST') return jsonC({ ok: false, error: 'method' }, 405);
   let body = {};
-  try { body = await request.json(); } catch (e) { return new Response('bad', { status: 400 }); }
+  try { body = await request.json(); } catch (e) { return jsonC({ ok: false, error: 'bad json' }, 400); }
 
-  // 1) 配置回调地址时的校验
-  if (body.type === 'url_verification') {
-    return new Response(JSON.stringify({ challenge: body.challenge }), {
-      headers: { 'content-type': 'application/json' },
-    });
+  // 桥回写
+  if (body.action === 'done') {
+    if (!jobTokenOk(env, body.token)) return jsonC({ ok: false, error: 'token' }, 401);
+    await env.XJ_KV.put('jobres:' + body.id, JSON.stringify(body.result || {}), { expirationTtl: 3600 });
+    const list = await readJobs(env);
+    const job = list.find(x => x.id === body.id);
+    if (job) { job.state = 'done'; job.at = Date.now(); await writeJobs(env, list); }
+    return jsonC({ ok: true }, 200);
   }
 
-  const fs = await readFS(env);
-  // 2) token 校验（没配就跳过，方便你第一次调通）
-  if (fs.verifyToken && body.header && body.header.token && body.header.token !== fs.verifyToken) {
-    return new Response('forbidden', { status: 403 });
-  }
-  // 3) 加密模式的包先不处理（需要在后台选「明文」）
-  if (body.encrypt) return new Response('ok');
-
-  // 4) 事件去重
-  const eid = (body.header && body.header.event_id) || '';
-  if (eid) {
-    const seen = await env.XJ_KV.get('fse:' + eid);
-    if (seen) return new Response('ok');
-    await env.XJ_KV.put('fse:' + eid, '1', { expirationTtl: 600 });
-  }
-
-  // 5) 消息事件：立刻回 200，回复走后台
-  if (body.header && body.header.event_type === 'im.message.receive_v1' && body.event) {
-    ctx.waitUntil(feishuHandle(env, body.event));
-  }
-  return new Response('ok');
+  // 页面下单
+  const payload = body.payload || body;
+  if (!payload || (!payload.name && !payload.op)) return jsonC({ ok: false, error: 'payload 里要么有 name（插件），要么有 op（fs/shell）' }, 400);
+  if (JSON.stringify(payload).length > 400 * 1024) return jsonC({ ok: false, error: '包太大' }, 413);
+  const list = await readJobs(env);
+  const id = Math.random().toString(36).slice(2, 10);
+  list.push({ id, kind: body.kind || 'plugin', payload, state: 'pending', at: Date.now() });
+  await writeJobs(env, list);
+  return jsonC({ ok: true, id }, 200);
 }

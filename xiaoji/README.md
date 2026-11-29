@@ -1,17 +1,22 @@
 # 小机 · 个人助手单页站
 
 一个跑在 Cloudflare Workers 上的单页应用：聊天、记账、饮食、记忆、2D 手绘房间、书架阅读、布置系统。
+现在它还是个会动手的智能体：39 个工具、4 级权限，能在手机上装插件、读写文件、跑命令（需要配套的 `bridge/`）。
 线上地址：https://xiaoji.bjin3449.workers.dev
 
 ## 目录
 
 ```
 public/index.html     主程序（约 370KB，单文件：界面 + 全部前端逻辑）
-public/agent.js       网页端 Agent 逻辑
+public/agent.js       智能体循环（原生 tool_calls，不支持时切文本协议）
+public/agent-tools.js 工具表：39 个工具、4 级权限、可注册扩展
+public/agent-panel.js 设置里的「工具与权限」面板
 public/uno/           和小机打 UNO 的小游戏
 public/voices/        16 条日语语音 mp3
 public/three.min.js   Three.js（3D 房间用，第三方库）
-worker.js             Cloudflare Worker 后端（API 代理、定时任务、飞书、通知）
+worker.js             Cloudflare Worker 后端（API 代理、搜索、定时任务、施工任务队列）
+bridge/               手机侧施工桥：写文件、装插件、跑命令
+docs/                 改造说明（AGENT-V2.md）与桥的用法（BRIDGE.md）
 wrangler.toml         部署配置
 ```
 
@@ -38,6 +43,24 @@ CI=1 npx wrangler deploy --config wrangler.toml
 ```
 
 `wrangler.toml` 里的 KV 命名空间 id 需要换成你自己的。
+
+可选 secret：
+
+```bash
+npx wrangler secret put RESEND_KEY     # 发邮件
+npx wrangler secret put SEARCH_KEY     # 联网搜索（Serper / Tavily）
+npx wrangler secret put BRIDGE_TOKEN   # 要用施工桥时必填
+```
+
+## 智能体
+
+设置里打开「智能体模式」，再到「工具与权限」里按需要开：
+
+- 只读 / 本地写：默认开
+- 对外发送（发邮件、定提醒、定位、剪贴板）：默认开，每次弹确认
+- 高风险（任意 HTTP、跑 JS、装插件、改文件、跑命令）：默认关，确认框会念出原文
+
+工具怎么加、权限怎么分，见 `docs/AGENT-V2.md`；桥怎么装，见 `docs/BRIDGE.md`。
 
 ## 数据都存在哪
 

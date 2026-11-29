@@ -1,0 +1,118 @@
+# 小机 v2：从「会聊天」到「会干活」
+
+改造已经在 `xj_agent_v2/` 里做完了，原始文件备份在 `backup/`。下面是你需要知道的全部。
+
+## 一句话结论
+
+原来只有 13 个写死的工具（记账、查账、发邮件那几样）。现在换成了一张**工具表**：39 个工具、4 个权限等级、可在设置里逐个开关、模型不支持的时侯自动切「文本协议」照样能动手。
+
+## 文件改动
+
+| 文件 | 状态 | 作用 |
+|---|---|---|
+| `public/agent-tools.js` | **新增** | 工具表 + 注册器 + 权限分级 + 确认弹窗。36 个工具都在这 |
+| `public/agent.js` | **重写** | 多步循环：原生 tool_calls → 失败自动降级文本协议；只读工具并行、写工具串行；可中止 |
+| `public/agent-panel.js` | **新增** | 设置抽屉里多一块「工具与权限」，按组勾选、给对外工具打「信任」 |
+| `public/index.html` | 小改 5 处 | 引入两个新脚本、工具名改成动态取、agent 请求带 180s 中止、模型不支持时不再永久关掉智能体模式 |
+| `worker.js` | 追加 | `/api/search` 联网搜索、`/api/proxy` 通用代理、`/api/agent` 服务端 Agent；飞书那一套（`/feishu`、`/api/fs`、`/api/fs-push`）已整段删除 |
+
+## 现在它能干什么（39 个）
+
+**账本**：查账、记账、改账、删账
+**饮食**：查饮食、记饮食、改饮食、删饮食
+**记忆**：查记忆、记事、改记忆、忘掉
+**环境**：一次看全现场（时间/天气/余额/情绪/今天花了多少/书架）、查天气、调自己的情绪值、看设备（屏幕、网络、电量）
+**书架**：列书、读某一章（最多 1200 字，能念能续写）
+**待办**：加待办、看待办、勾掉
+**联网**：真搜索（走 Worker，绕开跨域）、读网页正文、任意 HTTP 请求
+**发送**：发邮件、定定时提醒、看排队的提醒
+**干活**：把 dsh-go 插件直接装到手机上（`build_plugin`）、读写/整理手机文件（`phone_files`）、跑 shell 命令（`run_shell`）、看施工桥是否在线（`bridge_status`）
+**设备**：弹系统通知、系统语音念出来、读写剪贴板、拿一次定位、开网页、系统分享、导出数据 JSON、在页面里跑一小段 JS
+
+## 权限分四级
+
+| 级别 | 含义 | 默认 | 例子 |
+|---|---|---|---|
+| 0 只读 | 只查不改 | 开 | 查账、查天气、读书记忆 |
+| 1 本地写 | 改本机数据，都能改回 | 开 | 记账、记事、加待办 |
+| 2 对外发送 | 出去就收不回 | 开，但每次弹确认 | 发邮件、定提醒、定位、剪贴板、开网页 |
+| 3 高风险 | 能碰系统/装软件/动文件/跑命令 | **关** | `http_request`、`code_exec`、`build_plugin`、`phone_files`、`run_shell` |
+
+设置 → 聊天行为 → 「工具与权限」里可以：只开只读 / 全开 / 全关；对 tier 2 的工具可以打「信任，以后不再问」。三个按钮改的是 `xj_settings.agentTools`，信任存在 `xj_settings.agentTrust`，只在本机，不上云。
+
+## 部署
+
+```bash
+cd xj_agent_v2
+npx wrangler deploy --config wrangler.toml
+```
+
+可选（不配也能用，搜索会抓公开结果页兜底）：
+
+```bash
+npx wrangler secret put SEARCH_KEY        # Serper 或 Tavily 的 key
+npx wrangler secret put SEARCH_PROVIDER   # serper / tavily
+npx wrangler secret put BRIDGE_TOKEN      # 要做插件才需要，和桥上的 XJ_BRIDGE_TOKEN 一致
+```
+
+`/api/proxy` 默认挡内网地址（localhost、10.x、192.168.x、169.254.x）。真需要放开：在 `wrangler.toml` 加
+
+```toml
+[vars]
+ALLOW_PRIVATE = "1"
+```
+
+本地预览（新接口在本地是 404，联网类工具会返回 err，其余照常）：
+
+```bash
+cd public && python3 -m http.server 8899
+# http://127.0.0.1:8899/index.html
+```
+
+## 让它真的干活：插件施工桥
+
+`build_plugin`、`phone_files`、`run_shell` 都需要手机上有 `xj-bridge` 在跑（只绑 127.0.0.1，页面不直连，走 Worker 队列领单）。装法和原理见 `xj-bridge/README.md`。装上之后小机只说「做插件」就行：它写代码 → 桥上跑官方检查器 → 不过就改 → 过了自动 `dsh plugin add`，App 里按钮直接出现。
+
+## 加一个工具（不用改 agent.js）
+
+```js
+// 放在 agent-tools.js 之后加载的任何脚本里
+XJTools.register({
+  name: 'set_alarm', group: '设备', tier: 2, label: '定闹钟',
+  desc: '给主人定一个闹钟。',
+  parameters: { type: 'object', properties: {
+    at: { type: 'string', description: 'HH:MM' },
+    label: { type: 'string', description: '闹钟名' }
+  }, required: ['at'] },
+  confirmText: a => `要定 ${a.at} 的闹钟吗？`,
+  run: async (a) => {
+    // 想干什么写什么：fetch 自己的接口、改 localStorage、操作页面都行
+    return { ok: true, at: a.at };
+  }
+});
+```
+
+`tier` 决定要不要弹确认和默认开不开；`confirmText` 不写就用默认那句。界面上的工具名和「正在…」提示会自己读 `label`，不用改 index.html。
+
+## 还可以往上走的方向（按性价比排）
+
+1. **MCP 桥**：Worker 里加一个 `/api/mcp`，把远程 MCP server 的 `tools/list` 转成 `XJTools.register`，一次接进来几十个工具（GitHub、Notion、数据库都能这么接）。
+2. **服务器端工具下沉**：现在联网/发信已经能在 Worker 里跑（`/api/agent`），把记账这类也搬上去，就能做到「网页关着它也在干活」。
+3. **定时任务里用工具**：`morningBrief` / `nightDiary` 现在只是拼一段话发邮件，换成 `runServerAgent` 就能「早上先搜一下今天限号，再写早报」。
+4. **语音进出**：`speak` 已经有了，再加 `SpeechRecognition` 就是按住说话；`take_photo` 用 `getUserMedia` 拍一张给视觉模型看。
+5. **PWA + Web Push**：manifest + service worker，`notify` 就能在网页关着时也弹（现在要页面在前台）。
+6. **多设备同步**：布置/账本目前只在本机 localStorage，`/api/snapshot` 已经有 KV 了，把 `xj_*` 全量同步过去就行。
+
+## 顺手要处理的两件事
+
+- `worker.js` 里的 `RESEND_KEY` 是硬编码的明文，部署前换成 `wrangler secret put RESEND_KEY`，代码里改成 `env.RESEND_KEY`。
+- `wrangler.toml` 里的 KV id 是原来那份拷贝的，换成你自己的命名空间 id。
+
+## 验证过什么
+
+- `node --check` 全部通过
+- jsdom 加载整页：0 报错，`XJTools` 注册 39 个、默认开 34 个，权限面板渲染正常
+- 页面内端到端：一次回复里并行跑「记账 + 看现场」，账本真的多了一条、界面重渲染
+- 模型不支持 tools 时：自动切文本协议，工具照跑
+
+> 飞书集成已按你的要求整段移除（Worker 里的 `/feishu`、`/api/fs`、`/api/fs-push` 和 `feishu_push` 工具），KV 里旧的 `fs` / `fslog` 缓存不影响运行，可留可删。

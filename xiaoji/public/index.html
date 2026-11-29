@@ -1446,9 +1446,29 @@ const TOOL_NAMES = {
   add_diet: '记饮食', search_memory: '查记忆', get_weather: '查天气', send_mail: '发邮件'
 };
 
+function toolName(n) {
+  try {
+    const t = window.XJTools && window.XJTools.get && window.XJTools.get(n);
+    if (t && t.label) return t.label;
+  } catch (e) {}
+  return TOOL_NAMES[n] || n || '办事';
+}
+
 function agentStepLabel(st) {
-  const n = TOOL_NAMES[st && st.tool] || '办事';
-  return '正在' + n + '…';
+  if (st && st.phase === 'done') return '正在说话…';
+  return '正在' + toolName(st && st.tool) + '…';
+}
+
+/* 新工具没写简述时，把第一个字符串参数当摘要露出来 */
+function genericArg(st) {
+  const a = (st && st.args) || {};
+  const keys = Object.keys(a);
+  for (let i = 0; i < keys.length; i++) {
+    const v = a[keys[i]];
+    if (typeof v === 'string' && v) return v;
+    if (typeof v === 'number') return String(v);
+  }
+  return '';
 }
 
 function stepOutBrief(st) {
@@ -1460,13 +1480,17 @@ function stepOutBrief(st) {
   if (st.tool === 'search_memory') return o.ok ? '搜到相关记忆' : (o.err || '没搜到');
   if (st.tool === 'get_weather') return o.ok ? o.weather : (o.err || '没取到');
   if (st.tool === 'send_mail') return o.ok ? '已发出' : (o.err || '没发');
+  if (st.tool === 'web_search') return o.ok ? '搜到结果' : (o.err || '没搜到');
+  if (st.tool === 'read_url') return o.ok ? ('读到 ' + String(o.text || '').length + ' 字') : (o.err || '没读到');
+  if (st.tool === 'get_context') return o.ok ? '拿到现场' : (o.err || '没拿到');
+  if (st.tool === 'notify') return o.ok ? '已弹通知' : (o.err || '没弹成');
   return o.ok ? '完成' : (o.err || '失败');
 }
 
 function stepsHtml(steps) {
   if (!steps || !steps.length) return '';
   const rows = steps.map(st => {
-    const nm = TOOL_NAMES[st.tool] || st.tool;
+    const nm = toolName(st.tool);
     let arg = '';
     try {
       if (st.tool === 'query_ledger') arg = { today: '今天', week: '本周', month: '本月', all: '全部' }[st.args && st.args.range] || '';
@@ -1475,6 +1499,7 @@ function stepsHtml(steps) {
       if (st.tool === 'add_diet') arg = String((st.args && st.args.text) || '');
       if (st.tool === 'search_memory') arg = String((st.args && st.args.q) || '');
       if (st.tool === 'send_mail') arg = String((st.args && st.args.subject) || '');
+      if (!arg) arg = genericArg(st);
     } catch (e) {}
     const brief = stepOutBrief(st);
     return '<div class="a-step"><b>' + escapeHtml(nm) + '</b>' + (arg ? '<span class="a-arg">' + escapeHtml(arg.slice(0, 18)) + '</span>' : '') + '<span class="a-out">' + escapeHtml(String(brief).slice(0, 40)) + '</span></div>';
@@ -2150,16 +2175,23 @@ async function replyAs(p, participants, opt) {
     };
     let raw = '';
     let agentSteps = null;
-    if (settings.agentMode && window.XJAgent && !searchQuery) {
+    if (settings.agentMode && window.XJAgent && !searchQuery && !(opt && opt._plain)) {
       // 智能体模式：多步工具调用，走 agent.js
-      const res = await window.XJAgent.run({
-        p: p, participants: participants,
-        sys: String(body.messages[0] && body.messages[0].content || ''),
-        history: body.messages.slice(1),
-        maxSteps: Number(settings.agentSteps) || 4,
-        base: settings.base, key: settings.key, model: settings.model, temp: settings.temp,
-        onStep: (st) => { try { showTyping(p.name, p.avatar, agentStepLabel(st)); } catch (e) {} }
-      });
+      const ac2 = new AbortController();
+      const timer2 = setTimeout(() => ac2.abort(), 180000);
+      let res;
+      try {
+        res = await window.XJAgent.run({
+          p: p, participants: participants,
+          sys: String(body.messages[0] && body.messages[0].content || ''),
+          history: body.messages.slice(1),
+          maxSteps: Number(settings.agentSteps) || 4,
+          base: settings.base, key: settings.key, model: settings.model, temp: settings.temp,
+          signal: ac2.signal,
+          onStep: (st) => { try { showTyping(p.name, p.avatar, agentStepLabel(st)); } catch (e) {} }
+        });
+      } finally { clearTimeout(timer2); }
+      if (res && res.aborted) throw new Error('这次没走完：超过 180 秒被我掐了，或者你点了停');
       raw = String(res.text || '');
       agentSteps = res.steps || [];
     } else {
@@ -2379,10 +2411,9 @@ async function replyAs(p, participants, opt) {
     }
   } catch (e) {
     if (e && e.noTool) {
-      settings.agentMode = false;
-      LS.set('xj_settings', settings);
-      toast('这个模型不支持工具调用，已自动关掉智能体模式，用普通方式重来一次');
-      try { await replyAs(p, participants, opt); return; } catch (e2) { e = e2; }
+      // 不再永久关掉智能体模式：这次退回普通对话，设置留着下次还能试
+      toast('这个模型这轮没能调工具，这次用普通方式回');
+      try { await replyAs(p, participants, Object.assign({}, opt, { _plain: true })); return; } catch (e2) { e = e2; }
     }
     hideTyping();
     const errMsg = (e && e.name === 'AbortError')
@@ -7175,6 +7206,8 @@ try { BookDB.init().then(() => BookStore.migrate()).catch(() => {}); } catch (e)
 
 initSkinVoice();
 </script>
+<script src="/agent-tools.js"></script>
 <script src="/agent.js"></script>
+<script src="/agent-panel.js"></script>
 </body>
 </html>
