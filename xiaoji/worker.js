@@ -873,14 +873,15 @@ function b64urlDecode(str) {
 }
 
 async function vapidAuthHeader(env, endpoint) {
-  if (!env.VAPID_PUBLIC || !env.VAPID_PRIVATE) throw new Error('Worker 没配 VAPID_PUBLIC / VAPID_PRIVATE');
-  const pub = b64urlDecode(env.VAPID_PUBLIC);
+  const pubKeyStr = vapidPub(env);
+  if (!pubKeyStr || !env.VAPID_PRIVATE) throw new Error('Worker 没配 VAPID_PUBLIC / VAPID_PRIVATE');
+  const pub = b64urlDecode(pubKeyStr);
   if (pub.length !== 65 || pub[0] !== 4) throw new Error('VAPID_PUBLIC 不是未压缩的 P-256 公钥');
   const x = b64urlEncode(pub.slice(1, 33));
   const y = b64urlEncode(pub.slice(33, 65));
   const key = await crypto.subtle.importKey(
     'jwk',
-    { kty: 'EC', crv: 'P-256', d: env.VAPID_PRIVATE, x: x, y: y, ext: false },
+    { kty: 'EC', crv: 'P-256', d: String(env.VAPID_PRIVATE).trim(), x: x, y: y, ext: false },
     { name: 'ECDSA', namedCurve: 'P-256' },
     false,
     ['sign']
@@ -896,7 +897,7 @@ async function vapidAuthHeader(env, endpoint) {
   const signingInput = enc(header) + '.' + enc(payload);
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(signingInput));
   const jwt = signingInput + '.' + b64urlEncode(sig);
-  return 'vapid t=' + jwt + ', k=' + env.VAPID_PUBLIC;
+  return 'vapid t=' + jwt + ', k=' + pubKeyStr;
 }
 
 async function readPushSubs(env) {
@@ -906,9 +907,21 @@ async function writePushSubs(env, list) {
   await env.XJ_KV.put('push:subs', JSON.stringify(list.slice(-10)));
 }
 
+function vapidPub(env) { return String(env.VAPID_PUBLIC || '').trim(); }
+
 function pushKeyApi(request, env) {
-  if (!env.VAPID_PUBLIC) return json({ ok: false, error: 'Worker 没配 VAPID_PUBLIC' }, 503, request);
-  return json({ ok: true, key: env.VAPID_PUBLIC }, 200, request);
+  const key = vapidPub(env);
+  if (!key) return json({ ok: false, error: 'Worker 没配 VAPID_PUBLIC' }, 503, request);
+  // 自己解一遍，把常见错误挡在这里：多余换行、填成私钥、base64 不完整
+  let bytes = 0, err = '';
+  try {
+    const bin = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice(0, (4 - key.length % 4) % 4));
+    bytes = bin.length;
+    if (bytes !== 65) err = '公钥应为 65 字节，现在是 ' + bytes + '（可能 secret 里带了换行，或者填成了私钥）';
+    else if (bin.charCodeAt(0) !== 4) err = '公钥首字节不是 0x04，不是未压缩 P-256 公钥';
+  } catch (e) { err = '公钥不是合法的 base64url'; }
+  if (err) return json({ ok: false, error: err, key }, 200, request);
+  return json({ ok: true, key: key, bytes: bytes }, 200, request);
 }
 
 async function pushSubApi(request, env) {

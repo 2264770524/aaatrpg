@@ -1264,7 +1264,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-25';
+const XJ_BUILD = '2026-11-30-26';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4921,7 +4921,7 @@ $('cfg-bk-cloud-down').onclick = async () => {
 };
 
 function b64uToBytes(s) {
-  const t = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  const t = String(s).trim().replace(/-/g, '+').replace(/_/g, '/');
   const pad = t.length % 4 ? '='.repeat(4 - (t.length % 4)) : '';
   const bin = atob(t + pad);
   const arr = new Uint8Array(bin.length);
@@ -4952,9 +4952,14 @@ $('cfg-push-on').onclick = async () => {
     const kr = await fetch('/api/push/key');
     const kj = await kr.json().catch(function () { return {}; });
     if (!kj.ok || !kj.key) { toast(kj.error || 'Worker 没配 VAPID_PUBLIC'); return; }
+    const keyBytes = b64uToBytes(kj.key);
+    if (keyBytes.length !== 65 || keyBytes[0] !== 4) {
+      toast('公钥格式不对：' + keyBytes.length + ' 字节。检查 Worker 的 VAPID_PUBLIC 有没有多余换行，或填成了私钥');
+      return;
+    }
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(kj.key) });
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes });
     }
     const r = await fetch('/api/push/subscribe', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ subscription: sub.toJSON() }) });
     const j = await r.json().catch(function () { return {}; });
