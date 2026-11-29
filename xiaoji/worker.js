@@ -1018,7 +1018,13 @@ async function readMail(env) {
 async function mailApi(request, env, url) {
   if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
   const q = url.searchParams;
-  const tok = q.get('token') || '';
+  let tok = q.get('token') || '';
+
+  if (request.method === 'POST') {
+    let b0 = {};
+    try { b0 = await request.clone().json(); } catch (e) {}
+    if (!tok && b0 && b0.token) tok = String(b0.token);
+  }
   if (!authOk(request, env) && !jobTokenOk(env, tok)) return json({ ok: false, error: 'token' }, 401, request);
 
   if (request.method === 'GET') {
@@ -1031,6 +1037,13 @@ async function mailApi(request, env, url) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const from = String(body.from || 'anon').slice(0, 20);
+  // 先处理删除：{deleteId: 'xxx'}
+  if (body.deleteId) {
+    const list0 = await readMail(env);
+    const next = list0.filter(m => m.id !== String(body.deleteId));
+    await env.XJ_KV.put('mail', JSON.stringify(next.slice(-200)));
+    return json({ ok: true, removed: list0.length - next.length }, 200, request);
+  }
   const text = String(body.text || '').slice(0, 2000);
   if (!text.trim()) return json({ ok: false, error: 'text 空' }, 400, request);
   const list = await readMail(env);
