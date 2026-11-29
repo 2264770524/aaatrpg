@@ -115,7 +115,10 @@ function card(it, live) {
     b.textContent = '丢掉';
     b.className = 'ghost';
     b.onclick = () => decide(it.id, 'reject', d);
-    acts.appendChild(a); acts.appendChild(b);
+    const v = document.createElement('button');
+    v.textContent = '变体';
+    v.onclick = () => makeVariant(it.id, v);
+    acts.appendChild(a); acts.appendChild(b); acts.appendChild(v);
     d.appendChild(acts);
   }
   return d;
@@ -141,6 +144,20 @@ async function load() {
     if (!(j.shop || []).length) $('shop').innerHTML = '<div class="empty">货架还是空的</div>';
   } catch (e) { showErr('读不到家具列表：' + (e.message || e) + '（本地打开时没有 Worker 是正常的，部署后才有）'); }
 }
+async function makeVariant(id, btn) {
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const r = await fetch('/api/deco?action=variant', { method: 'POST', headers: h(), body: JSON.stringify({ id, count: 3 }) });
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    const rej = j.rejected || [];
+    if (rej.length) showErr('变体里有 ' + rej.length + ' 个被丢：' + rej.map(x => x.name + '（' + x.why + '）').join('；'));
+    else showErr('');
+    load();
+  } catch (e) { showErr('变体失败：' + (e.message || e)); }
+  finally { btn.disabled = false; btn.textContent = '变体'; }
+}
+
 async function decide(id, decision, node) {
   const r = await fetch('/api/deco?action=decide', { method: 'POST', headers: h(), body: JSON.stringify({ id, decision }) });
   if (r.ok) { node.style.opacity = .35; load(); }

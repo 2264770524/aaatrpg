@@ -761,7 +761,16 @@ const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小�
 - svg 必须自带 viewBox="0 0 100 100"，所有图形画在 0~100 范围内，超出会被丢
 - 只用 path / rect / circle / ellipse / line / polygon / g，不要 script、不要 image、不要外链、不要文字
 - 线条粗细 1.5~2.5，圆角，暖色系，和手绘小房间协调
-- 每件体积控制在 3KB 以内`;
+- 每件体积控制在 3KB 以内
+- 【多样性】同一批里，每件必须在这三项上和其它件明显不同：主形（竖直 / 横向 / 圆形 / 组合）、主色（色相要拉开）、占位（小巧 / 中等 / 占满）。禁止把样例的构图原样复制一遍。`;
+
+/* 造型指纹：图元序列 + 主色集合。太像的直接判重 */
+function decoSig(svg) {
+  const tags = (String(svg).match(/<(path|rect|circle|ellipse|line|polygon|polyline)\b/g) || [])
+    .map(x => x.slice(1)).join(',');
+  const cols = (String(svg).match(/#[0-9a-fA-F]{3,6}/g) || []).map(c => c.toLowerCase()).sort().join('');
+  return tags + '|' + cols;
+}
 
 function decoSanitize(svg) {
   const s = String(svg || '').trim();
@@ -786,16 +795,20 @@ async function decoGenerate(env, count, styleKey, theme) {
   const n = Math.max(1, Math.min(6, Number(count) || 2));
   const st = DECO_STYLES[styleKey] || null;
   const themeText = String(theme || '').slice(0, 20);
+  const history = await readDeco(env);
+  const recentNames = history.filter(x => x.state === 'shop').slice(-12).map(x => x.name);
+  const recentSigs = new Set(history.slice(-30).map(x => decoSig(x.svg)));
   const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: cfg.model, temperature: 0.9,
+      model: cfg.model, temperature: 1.05,
       messages: [
         { role: 'system', content: DECO_PROMPT.replace('N', String(n)) },
         { role: 'user', content:
           (st ? '风格：' + st.zh + '（' + st.hint + '）。这一批必须统一在这个风格里。\n' : '')
           + (themeText ? '主题：' + themeText + '。所有单品要能围绕这个主题成套。\n' : '')
+          + (recentNames.length ? '已经上过这些，别再做造型雷同的：' + recentNames.join('、') + '\n' : '')
           + '参考这三件的画法（线条、圆角、配色），再生成 ' + n + ' 件新的，不要照抄：\n'
           + DECO_TEMPLATES.map(t => t.name + '：' + t.svg).join('\n') }
       ]
@@ -816,10 +829,15 @@ async function decoGenerate(env, count, styleKey, theme) {
   }
   const now = Date.now();
   const passed = [], rejected = [];
-  arr.slice(0, 6).forEach((it, i) => {
+  const batchSigs = new Set();
+  arr.slice(0, 8).forEach((it, i) => {
     const chk = decoSanitize(it && it.svg);
     if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
     const svgOut = chk.svg || it.svg;
+    const sig = decoSig(svgOut);
+    if (batchSigs.has(sig)) { rejected.push({ name: (it && it.name) || '?', why: '和同批另一件造型一样' }); return; }
+    if (recentSigs.has(sig)) { rejected.push({ name: (it && it.name) || '?', why: '和之前上过的太像' }); return; }
+    batchSigs.add(sig);
     const price = Math.max(30, Math.min(600, Number(it && it.price) || 120));
     passed.push({
       id: 'deco-' + now.toString(36) + '-' + i,
@@ -838,6 +856,61 @@ async function decoGenerate(env, count, styleKey, theme) {
   const list = await readDeco(env);
   await writeDeco(env, list.concat(passed));
   return { passed, rejected };
+}
+
+async function decoVariant(env, id, n) {
+  const cfg = await readCfg(env);
+  if (!cfg.base || !cfg.key || !cfg.model) throw new Error('先在网页设置里配好模型（保存一次会同步到云端）');
+  const list = await readDeco(env);
+  const base = list.find(x => x.id === id);
+  if (!base) throw new Error('没找到这件');
+  const k = Math.max(1, Math.min(4, Number(n) || 3));
+  const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: cfg.model, temperature: 1.1,
+      messages: [
+        { role: 'system', content: DECO_PROMPT.replace('N', String(k)) },
+        { role: 'user', content:
+          '这是要改的原始单品（' + base.name + '，风格 ' + (base.style || '不限') + '）：\n' + base.svg +
+          '\n\n请基于它做 ' + k + ' 个明显不同的变体：一个换主色、一个改轮廓/结构、一个改比例或摆法。' +
+          '保持同一风格，但每件都要让人一眼看出和原版不是一个东西。' }
+      ]
+    })
+  });
+  const j = await r.json();
+  let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+  txt = txt.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const a = txt.indexOf('['), b = txt.lastIndexOf(']');
+  if (a < 0 || b < a) throw new Error('模型没按 JSON 输出：' + txt.replace(/\s+/g, ' ').slice(0, 120));
+  let arr;
+  try { arr = JSON.parse(txt.slice(a, b + 1)); } catch (e) { throw new Error('模型输出的 JSON 解析失败：' + txt.slice(0, 120)); }
+
+  const now = Date.now();
+  const passed = [], rejected = [];
+  const baseSig = decoSig(base.svg);
+  arr.slice(0, 6).forEach((it, i) => {
+    const chk = decoSanitize(it && it.svg);
+    if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
+    const svgOut = chk.svg || it.svg;
+    if (decoSig(svgOut) === baseSig) { rejected.push({ name: (it && it.name) || '?', why: '和原版一样' }); return; }
+    const price = Math.max(30, Math.min(600, Number(it && it.price) || base.price));
+    passed.push({
+      id: 'deco-' + now.toString(36) + '-v' + i,
+      name: String((it && it.name) || base.name + '变体').slice(0, 12),
+      slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : base.slot,
+      price, note: String((it && it.note) || '').slice(0, 30),
+      style: base.style || '', batch: (base.batch || '') + '·变体',
+      rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
+      variantOf: base.id,
+      svg: String(svgOut).slice(0, 20000),
+      createdAt: new Date().toISOString(), state: 'pending'
+    });
+  });
+  const all = await readDeco(env);
+  await writeDeco(env, all.concat(passed));
+  return { passed, rejected, basedOn: base.name };
 }
 
 async function readDeco(env) {
@@ -868,6 +941,10 @@ async function decoApi(request, env, url) {
       const r = await decoGenerate(env, body.count, body.style, body.theme);
       return json({ ok: true, ...r }, 200, request);
     } catch (e) { return json({ ok: false, error: String(e.message || e) }, 500, request); }
+  }
+  if (action === 'variant') {
+    try { return json({ ok: true, ...(await decoVariant(env, body.id, body.count)) }, 200, request); }
+    catch (e) { return json({ ok: false, error: String(e.message || e) }, 500, request); }
   }
   if (action === 'decide') {
     const list = await readDeco(env);
