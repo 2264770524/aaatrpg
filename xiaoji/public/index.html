@@ -658,6 +658,20 @@
 .search-row .sr-tx em { background: rgba(120,160,255,.28); font-style: normal; border-radius: 3px; }
 .msg.flash { animation: msgflash 1.1s ease; }
 @keyframes msgflash { 0%,100% { background: transparent; } 30% { background: rgba(120,160,255,.16); } }
+.deco-set { margin: 10px 0 18px; }
+.deco-setrow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.deco-setname { font-size: 13px; font-weight: 600; }
+.deco-buyset { margin-left: auto; font-size: 11.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: inherit; }
+.deco-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.deco-card { border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: var(--card); }
+.deco-thumb { aspect-ratio: 1/1; background: #fafbfc; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+.deco-thumb svg { width: 100%; height: 100%; display: block; }
+.deco-nm { font-size: 12.5px; margin-top: 6px; display: flex; align-items: center; gap: 5px; }
+.deco-rar { font-size: 10px; padding: 0 5px; border-radius: 999px; background: #eef3ff; color: #3b6fe0; }
+.deco-rar.legend { background: #fff3d6; color: #a8781a; }
+.deco-note { font-size: 11px; color: var(--text-sub); margin-top: 2px; line-height: 1.5; }
+.deco-meta { font-size: 11.5px; color: var(--text-sub); margin: 4px 0 6px; }
+.deco-buy { width: 100%; padding: 6px 0; font-size: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: inherit; }
 .file-card { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 9px 12px;
   border-radius: 10px; border: 1px solid rgba(120,160,255,.35); background: rgba(120,160,255,.10);
   text-decoration: none; color: inherit; }
@@ -1164,6 +1178,9 @@
       <div class="order-box" id="order-box"></div>
       <div id="order-list"></div>
 
+      <div class="sub-title">小屋新品</div>
+      <div id="deco-shop"><p class="hint">正在取…</p></div>
+
       <div class="sub-title">商城</div>
       <div id="goods-list"></div>
 
@@ -1264,7 +1281,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-29';
+const XJ_BUILD = '2026-11-30-28';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4465,8 +4482,92 @@ function checkPendingLetters() {
   saveItems(); saveAll(); renderMessages(); renderItems(); toast('未来信到了');
 }
 
+/* ===== 小屋新品：家具上新里审核通过的东西，成套显示 ===== */
+function decoSvgBlock(svg) {
+  let t = String(svg || '');
+  if (!/xmlns=/.test(t)) t = t.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return '<div class="deco-thumb">' + t + '</div>';
+}
+
+async function renderDecoShop() {
+  const box = $('deco-shop');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/deco?action=list');
+    const j = await r.json();
+    const shop = (j.shop || []).slice(-40);
+    if (!shop.length) { box.innerHTML = '<p class="hint">小屋还没有新品。去「⋯ → 🆕 上新」造几件。</p>'; return; }
+    const sets = {};
+    shop.forEach(it => { const k = it.setId || ('solo-' + it.id); (sets[k] = sets[k] || []).push(it); });
+    const owned = settings.ownedDeco || [];
+    box.innerHTML = Object.keys(sets).map(k => {
+      const items = sets[k];
+      const setInfo = items[0].setId ? { name: items[0].setName || '套装', discount: items[0].setDiscount || 1 } : null;
+      const raw = items.reduce((a, b) => a + Number(b.price || 0), 0);
+      const whole = setInfo ? Math.round(raw * setInfo.discount * 100) / 100 : raw;
+      const head = '<div class="deco-setrow"><span class="deco-setname">' + escapeHtml(setInfo ? setInfo.name : '单件') + '</span>'
+        + (setInfo && items.length > 1 ? '<button class="deco-buyset" data-set="' + escapeHtml(k) + '">整套 ' + whole + ' 贝</button>' : '')
+        + '</div>';
+      const cards = items.map(it => {
+        const has = owned.indexOf(it.id) >= 0;
+        const rar = it.rarity === 'legend' ? '传说' : it.rarity === 'rare' ? '稀有' : '';
+        return '<div class="deco-card">' + decoSvgBlock(it.svg)
+          + '<div class="deco-nm">' + escapeHtml(it.name) + (rar ? '<span class="deco-rar ' + it.rarity + '">' + rar + '</span>' : '') + '</div>'
+          + (it.note ? '<div class="deco-note">' + escapeHtml(it.note) + '</div>' : '')
+          + '<div class="deco-meta">' + it.price + ' 贝</div>'
+          + (has ? '<button class="deco-buy" disabled>已有</button>'
+                 : '<button class="deco-buy" data-id="' + escapeHtml(it.id) + '">买下</button>')
+          + '</div>';
+      }).join('');
+      return '<div class="deco-set">' + head + '<div class="deco-grid">' + cards + '</div></div>';
+    }).join('');
+    box.querySelectorAll('.deco-buy').forEach(b => {
+      b.onclick = () => buyDeco(shop.find(x => x.id === b.dataset.id));
+    });
+    box.querySelectorAll('.deco-buyset').forEach(b => {
+      b.onclick = () => buyDecoSet(sets[b.dataset.set], wholeOf(sets[b.dataset.set]));
+    });
+  } catch (e) {
+    box.innerHTML = '<p class="hint">取不到新品：' + escapeHtml(String(e.message || e)) + '</p>';
+  }
+}
+
+function wholeOf(items) {
+  const raw = items.reduce((a, b) => a + Number(b.price || 0), 0);
+  const d = items[0] && items[0].setId ? (items[0].setDiscount || 1) : 1;
+  return Math.round(raw * d * 100) / 100;
+}
+
+function ownDeco(items) {
+  const owned = Array.isArray(settings.ownedDeco) ? settings.ownedDeco : [];
+  items.forEach(it => { if (owned.indexOf(it.id) < 0) owned.push(it.id); });
+  settings.ownedDeco = owned.slice(-300);
+  saveAll();
+}
+
+function buyDeco(it) {
+  if (!it) return;
+  if (wallet.bal < it.price) return toast('贝不够，先在上面充值');
+  wallet.bal = Math.round((wallet.bal - it.price) * 100) / 100;
+  saveWallet(); renderWallet();
+  ownDeco([it]);
+  toast('买下了：' + it.name + '，收进小屋仓库');
+  renderDecoShop();
+}
+
+function buyDecoSet(items, price) {
+  if (!items || !items.length) return;
+  if (wallet.bal < price) return toast('贝不够整套，先充值或单买');
+  wallet.bal = Math.round((wallet.bal - price) * 100) / 100;
+  saveWallet(); renderWallet();
+  ownDeco(items);
+  toast('整套拿下：' + items.length + ' 件，花了 ' + price + ' 贝');
+  renderDecoShop();
+}
+
 function renderShop() {
   renderWallet(); renderFaces(); renderGoods(); renderItems(); renderOrders();
+  try { renderDecoShop(); } catch (e) {}
   if (curOrder && curOrder.status === 'pending') renderOrderBox(curOrder);
   else $('order-box').classList.remove('show');
 }
