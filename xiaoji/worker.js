@@ -66,7 +66,10 @@ export default {
     const ct = res.headers.get('content-type') || '';
     if (ct.indexOf('text/html') >= 0) {
       const h = new Headers(res.headers);
-      h.set('cache-control', 'no-cache, must-revalidate');
+      // 页面绝不能被边缘缓存：否则部署了新版本，用户还看到旧的
+      h.set('cache-control', 'no-store, no-cache, must-revalidate, max-age=0');
+      h.set('cdn-cache-control', 'no-store');
+      h.set('pragma', 'no-cache');
       return new Response(res.body, { status: res.status, headers: h });
     }
     return res;
