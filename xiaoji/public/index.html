@@ -636,6 +636,11 @@
 #rmTopArm.wave{animation:rmWave .45s 2}
 @keyframes rmFlake{0%{transform:translateY(0) scale(1);opacity:.95}100%{transform:translateY(10px) scale(.8);opacity:0}}
 #rmTopSnow.flake{animation:rmFlake .9s ease-out forwards}
+.bubble { position: relative; }
+.msg-del { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; padding: 0;
+  border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.5);
+  color: inherit; font-size: 13px; line-height: 20px; text-align: center; opacity: .5; cursor: pointer; }
+.msg-del:active { opacity: 1; }
 .file-card { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 9px 12px;
   border-radius: 10px; border: 1px solid rgba(120,160,255,.35); background: rgba(120,160,255,.10);
   text-decoration: none; color: inherit; }
@@ -1035,6 +1040,7 @@
         <div style="display:flex;gap:8px;margin-top:6px">
           <button type="button" id="cfg-diag" style="flex:1">跑一次诊断</button>
           <button type="button" id="cfg-diag-copy" style="flex:0 0 auto">复制结果</button>
+          <button type="button" id="cfg-clean-refusals" style="flex:0 0 auto">清掉拒绝消息</button>
         </div>
         <pre id="cfg-diag-out" style="display:none;white-space:pre-wrap;font-size:11.5px;line-height:1.5;max-height:240px;overflow:auto;background:#0e1220;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin:6px 0 0"></pre>
       </div>
@@ -1260,7 +1266,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-11';
+const XJ_BUILD = '2026-11-30-12';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -2011,7 +2017,7 @@ function msgHtml(m) {
   return `
       <div class="msg ${isMe ? 'me' : 'ai'}">
         ${avatar}
-        <div class="msg-body">${who}<div class="bubble">${inner}</div>${errHtml}${offerHtml}${selfHtml}${searchHtml}${ledgerHtml}${dietHtml}${stepsHtml(m.steps)}</div>
+        <div class="msg-body">${who}<div class="bubble">${inner}<button class="msg-del" data-mid="${escapeHtml(m.mid || '')}" title="删除这条">×</button></div>${errHtml}${offerHtml}${selfHtml}${searchHtml}${ledgerHtml}${dietHtml}${stepsHtml(m.steps)}</div>
       </div>`;
 }
 
@@ -5040,6 +5046,22 @@ $('cfg-diag').onclick = async () => {
   pre.textContent = out.join('\n');
   toast('诊断完了，看下面的结果');
 };
+$('cfg-clean-refusals').onclick = () => {
+  const bad = messages.filter(function (m) {
+    return m.role === 'assistant' && looksLikeRefusal(getText(m));
+  });
+  if (!bad.length) return toast('历史里没有拒绝消息');
+  if (!window.confirm('找到 ' + bad.length + ' 条像拒绝的回复，删掉？')) return;
+  const ids = new Set(bad.map(function (m) { return m.mid; }));
+  for (let i = messages.length - 1; i >= 0; i--) if (ids.has(messages[i].mid)) messages.splice(i, 1);
+  try {
+    if (Secret.on && Array.isArray(Secret.msgs)) {
+      for (let i = Secret.msgs.length - 1; i >= 0; i--) if (ids.has(Secret.msgs[i].mid)) Secret.msgs.splice(i, 1);
+    }
+  } catch (e) {}
+  saveAll(); renderMessages();
+  toast('删了 ' + bad.length + ' 条');
+};
 $('cfg-diag-copy').onclick = () => {
   const pre = $('cfg-diag-out');
   const t = pre && pre.textContent ? pre.textContent : (window.XJDebug && XJDebug.dump ? XJDebug.dump() : '');
@@ -5427,7 +5449,29 @@ window.XJBridge = {
   confirmSend: (subject) => Promise.resolve(window.confirm('小机想给你发一封邮件。\n\n标题：' + subject + '\n\n点「确定」就真的发出去。'))
 };
 
+function deleteMessage(mid) {
+  if (!mid) return;
+  const i = messages.findIndex(function (m) { return m.mid === mid; });
+  if (i < 0) return;
+  messages.splice(i, 1);
+  try {
+    if (typeof Secret !== 'undefined' && Secret.on && Array.isArray(Secret.msgs)) {
+      const j = Secret.msgs.findIndex(function (m) { return m.mid === mid; });
+      if (j >= 0) Secret.msgs.splice(j, 1);
+    }
+  } catch (e) {}
+  saveAll(); renderMessages();
+  try { toast('删掉了'); } catch (e) {}
+}
+
 document.addEventListener('click', function (e) {
+  const del = e.target && e.target.closest && e.target.closest('.msg-del');
+  if (del) {
+    e.preventDefault();
+    const mid = del.getAttribute('data-mid');
+    if (window.confirm('删除这条消息？删了就找不回来了。')) deleteMessage(mid);
+    return;
+  }
   const fc = e.target && e.target.closest && e.target.closest('.file-card');
   if (fc) { e.preventDefault(); window.XJFile.download(fc.dataset.fid); return; }
   const btn = e.target && e.target.closest && e.target.closest('.code-copy');
