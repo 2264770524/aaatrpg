@@ -664,30 +664,44 @@
     }, ['action']),
     confirmText: function (a) { return a.action === 'get' ? '小机想读一下你现在的剪贴板内容，允许吗？' : '小机想把这段放进你的剪贴板：\n' + clip(a.text, 120) + '\n\n允许吗？'; },
     run: async function (a) {
-      // 先看发送时缓存的内容：不依赖 API 是否可用
-      if (a.action !== 'set') {
-        var c0 = window.__xjClip;
-        if (c0 && c0.text && Date.now() - c0.at < 120000) {
-          return { ok: true, text: clip(c0.text, 3000), note: '这是你刚才发消息时读到的剪贴板内容' };
-        }
-      }
-      if (!navigator.clipboard) return { ok: false, err: '这个浏览器不让读剪贴板（需要 https，且页面在前台）' };
       if (a.action === 'set') {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) return { ok: false, err: '这个浏览器不让写剪贴板' };
         await navigator.clipboard.writeText(String(a.text || ''));
         return { ok: true };
       }
-      // 优先用「发送时借手势读到的」内容；现场读经常因为没有手势而失败
-      var cached = window.__xjClip;
-      if (cached && cached.text && Date.now() - cached.at < 120000) {
-        return { ok: true, text: clip(cached.text, 3000), note: '这是你刚才发消息时读到的剪贴板内容' };
+      // 1) 发送时借手势读到的缓存
+      var c0 = window.__xjClip;
+      if (c0 && c0.text && Date.now() - c0.at < 120000) {
+        return { ok: true, text: clip(c0.text, 3000), length: String(c0.text).length, source: 'cache' };
       }
-      var t;
+      // 2) 现场读
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        return { ok: false, err: '浏览器没有剪贴板 API（需要 https + 前台页面）' };
+      }
+      var t = '', errName = '';
       try { t = await navigator.clipboard.readText(); }
-      catch (e) {
-        return { ok: false, err: '读不到剪贴板（' + String((e && e.name) || e) + '）：手机浏览器要求「正在点屏幕」才给读。你把内容直接粘到输入框发过来就行' };
+      catch (e) { errName = String((e && e.name) || e); }
+      if (!t && !errName) {
+        // 3) 有些 WebView 只能靠 execCommand 兜底
+        try {
+          var ta = document.createElement('textarea');
+          ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.focus();
+          document.execCommand('paste');
+          t = ta.value || '';
+          ta.remove();
+        } catch (e) {}
       }
-      if (!t) return { ok: false, err: '剪贴板是空的' };
-      return { ok: true, text: clip(t, 3000) };
+      var len = String(t || '').length;
+      if (!t) {
+        return {
+          ok: false,
+          err: (errName ? '读剪贴板被拒（' + errName + '）' : '读到的内容是空的'),
+          length: 0,
+          hint: '可能原因：剪贴板里是图片不是文字、内容来自别的 App 被系统挡了、或浏览器没给权限。让主人直接把文字粘到输入框发过来'
+        };
+      }
+      return { ok: true, text: clip(t, 3000), length: len, source: 'live' };
     }
   });
 

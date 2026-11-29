@@ -1007,6 +1007,7 @@
         <label style="margin-top:8px">出问题时先跑这个</label>
         <div style="display:flex;gap:8px;margin-top:6px">
           <button type="button" id="cfg-diag" style="flex:1">跑一次诊断</button>
+          <button type="button" id="cfg-clip-test" style="flex:0 0 auto">测剪贴板</button>
           <button type="button" id="cfg-diag-copy" style="flex:0 0 auto">复制结果</button>
         </div>
         <pre id="cfg-diag-out" style="display:none;white-space:pre-wrap;font-size:11.5px;line-height:1.5;max-height:240px;overflow:auto;background:#0e1220;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin:6px 0 0"></pre>
@@ -1230,7 +1231,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-20';
+const XJ_BUILD = '2026-11-30-21';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4810,6 +4811,24 @@ $('cfg-bk-cloud-down').onclick = async () => {
   } catch (e) { toast('恢复失败：' + (e.message || e)); }
 };
 
+$('cfg-clip-test').onclick = async () => {
+  const out = [];
+  out.push('secure:', location.protocol === 'https:' ? 'https ✅' : 'http（剪贴板会被禁）');
+  out.push('API:', navigator.clipboard && navigator.clipboard.readText ? '有' : '没有');
+  try {
+    const t = await navigator.clipboard.readText();
+    out.push('读到长度：' + String(t || '').length);
+    if (t) out.push('内容前 40 字：' + String(t).slice(0, 40).replace(/\n/g, ' '));
+    if (!t) out.push('（空：可能是图片、或系统挡了跨应用读取）');
+  } catch (e) {
+    out.push('被拒：' + String((e && e.name) || e));
+  }
+  if ($('cfg-diag-out')) {
+    $('cfg-diag-out').style.display = 'block';
+    $('cfg-diag-out').textContent = out.join('\n');
+  }
+  toast('剪贴板测试完了');
+};
 $('cfg-diag').onclick = async () => {
   const out = [];
   const base = String(settings.base || '').replace(/\/$/, '');
