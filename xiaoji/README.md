@@ -62,6 +62,20 @@ npx wrangler secret put BRIDGE_TOKEN   # 要用施工桥时必填
 
 工具怎么加、权限怎么分，见 `docs/AGENT-V2.md`；桥怎么装，见 `docs/BRIDGE.md`。
 
+## 酒馆预设
+
+设置 → 聊天行为 → 自由模式里可以直接选/导入：
+
+- 内置：`public/presets/wave-1127.json`（由 `tools/st-preset.mjs` 从原版酒馆预设转换，跳过 13 万字的噪声锚点）
+- 导入文件：直接选酒馆导出的 `.json`，页面会自己解析（enabled 条目、按顺序拼、跳过空段和超长段）
+- 载入后自动带 `depth`（酒馆的 depth prompt）和 `prefill`
+
+自己转一份：
+
+```bash
+node tools/st-preset.mjs 输入.json public/presets/名字.json --max=40000
+```
+
 要用「做插件 / 跑命令 / 改手机文件」，除了手机上的桥，还要一个口令：Worker 里 `npx wrangler secret put BRIDGE_TOKEN`，再在页面设置 →「工具与权限」里填同一串。两边不一致就下单失败。
 
 ## 数据都存在哪

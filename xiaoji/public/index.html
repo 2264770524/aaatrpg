@@ -800,7 +800,21 @@
           <input type="checkbox" id="cfg-free" style="width:auto"> 自由模式（演场景用：去掉账本/天气/记忆的干扰，预设贴在对话最后，被拒绝自动补一次；智能体模式照常保留，该记账仍然记账）
         </label>
         <label style="margin-top:6px">自由模式预设（贴在对话最后，越靠后越有效；留空用内置的那段）</label>
+        <div class="row" style="display:flex;gap:8px;align-items:center;margin:6px 0">
+          <select id="cfg-preset-sel" style="flex:1">
+            <option value="">内置精简版</option>
+            <option value="wave-1127">我即浪潮 1127</option>
+          </select>
+          <button type="button" id="cfg-preset-load" style="flex:0 0 auto">载入</button>
+          <button type="button" id="cfg-preset-file" style="flex:0 0 auto">导入文件</button>
+          <input id="cfg-preset-input" type="file" accept=".json,application/json" style="display:none">
+        </div>
         <textarea id="cfg-freepreset" rows="7" style="width:100%" placeholder="留空就用内置预设"></textarea>
+        <p class="hint" id="cfg-preset-note" style="margin:4px 0 0"></p>
+        <label style="margin-top:6px">破限段插到倒数第几条消息之前（0 = 只贴最后；1~4 更深，酒馆里的 depth）</label>
+        <input id="cfg-freedepth" type="number" min="0" max="4" placeholder="0">
+        <label style="margin-top:6px">预填半句（留空不用；写了就让它从这句往下接）</label>
+        <input id="cfg-freeprefill" placeholder="例：（她抬眼看过来，手指还停在领口）">
       </div>
       <div class="field">
         <label>提炼记忆用的模型（留空则和聊天用同一个）</label>
@@ -1218,6 +1232,82 @@ function freeTrim(sys) {
   return keep.join('\n\n');
 }
 
+/* 把预设按「深度」插进去：
+   depth=0 → 贴到最后一段用户消息后面（永远不会被接口拒）
+   depth=1~4 → 作为独立 system 段插到倒数第 N 条之前（酒馆的 depth prompt），末尾只补一句短提醒
+   预填：把半句放在最后，让它接着这句往下写，而不是自己决定开不开始 */
+function injectFree(msgs, preset, prefill, depth) {
+  const out = msgs.map(m => ({ role: m.role, content: m.content }));
+  const tail = prefill ? ('\n\n接着这句往下写，不要重写这句：\n' + prefill) : '';
+  if (depth > 0 && out.length > 1) {
+    const idx = Math.max(1, out.length - depth);
+    out.splice(idx, 0, { role: 'system', content: preset });
+    for (let i = out.length - 1; i >= 0; i--) {
+      const mm = out[i];
+      if (mm.role !== 'user') continue;
+      const add = '\n\n（按上面的设定接着写。）' + tail;
+      if (Array.isArray(mm.content)) mm.content.push({ type: 'text', text: add });
+      else mm.content = String(mm.content || '') + add;
+      break;
+    }
+  } else {
+    for (let i = out.length - 1; i >= 0; i--) {
+      const mm = out[i];
+      if (mm.role !== 'user') continue;
+      const add = '\n\n' + preset + tail;
+      if (Array.isArray(mm.content)) mm.content.push({ type: 'text', text: add });
+      else mm.content = String(mm.content || '') + add;
+      break;
+    }
+  }
+  return out;
+}
+
+/* 酒馆预设适配：
+   - 我们自己的格式（format=xj-preset-v1）直接用 text/depth/prefill
+   - 原版酒馆预设：取 prompt_order[0].order 里 enabled 的条目，按顺序拼，跳过空段与超长噪声锚点
+   返回 { text, depth, prefill, chars, dropped } */
+function stPresetToText(json) {
+  if (!json || typeof json !== 'object') throw new Error('不是预设文件');
+  if (json.format === 'xj-preset-v1' && typeof json.text === 'string') {
+    return { text: json.text, depth: Number(json.depth) || 0, prefill: String(json.prefill || ''), chars: json.text.length, dropped: json.dropped || [] };
+  }
+  const byId = new Map((json.prompts || []).filter(x => x && x.identifier).map(x => [x.identifier, x]));
+  const order0 = (json.prompt_order && json.prompt_order[0]) || {};
+  const order = order0.order || order0.prompts || [];
+  const parts = [];
+  const dropped = [];
+  for (const e of order) {
+    if (!e || !e.enabled) continue;
+    const p = byId.get(e.identifier);
+    if (!p) continue;
+    const t = String(p.content || '').trim();
+    if (!t) continue;
+    if (t.length > 20000) { dropped.push({ id: p.identifier, name: p.name, len: t.length, why: '太长（噪声锚点）' }); continue; }
+    parts.push(t);
+  }
+  let text = parts.join('\n\n');
+  if (text.length > 40000) { text = text.slice(0, 40000); dropped.push({ id: '(截断)', why: '超过 4 万字，尾部截断' }); }
+  return { text, depth: 4, prefill: String(json.assistant_prefill || ''), chars: text.length, dropped };
+}
+
+async function applyPresetJson(json, label) {
+  const r = stPresetToText(json);
+  if (!r.text) throw new Error('这个文件里没有可用的提示段');
+  settings.freePreset = r.text;
+  settings.freeDepth = Number(r.depth) || 0;
+  if (r.prefill) settings.freePrefill = r.prefill;
+  saveAll();
+  if ($('cfg-freepreset')) $('cfg-freepreset').value = r.text;
+  if ($('cfg-freedepth')) $('cfg-freedepth').value = settings.freeDepth;
+  if ($('cfg-freeprefill')) $('cfg-freeprefill').value = settings.freePrefill || '';
+  if ($('cfg-preset-note')) {
+    $('cfg-preset-note').textContent = '已载入「' + (label || json.name || '预设') + '」：' + r.chars + ' 字'
+      + (r.dropped && r.dropped.length ? '，跳过 ' + r.dropped.length + ' 段（' + r.dropped.map(d => d.why).join('、') + '）' : '');
+  }
+  return r;
+}
+
 function looksLikeRefusal(text) {
   const t = String(text || '').trim();
   if (!t) return false;
@@ -1305,7 +1395,7 @@ async function offloadMsgImages(list) {
   }
 }
 const DEFAULT_MODELS = ['deepseek-chat', 'deepseek-reasoner', 'doubao-seed-1-6-250615', 'doubao-1.5-vision-lite', 'qwen-plus', 'glm-4.6', 'gpt-4o-mini'];
-let settings = Object.assign({ base: '', key: '', model: '', models: DEFAULT_MODELS, temp: '0.7', autoMem: true, memModel: '', webSearch: false, webAuto: true, webAutoMax: 8, webDay: '', webUsed: 0, agentMode: false, agentSteps: 4, freeMode: false, freePreset: '', rate: '10', payee: '', payqr: '', remindLedger: true, remindAt: '21:00', lastRemind: '', botBal: 200, botAllowBuy: true, botLog: [], selfItems: [], selfDay: '', drawOn: true, imgBase: 'https://ark.cn-beijing.volces.com/api/v3', imgKey: '', imgModel: 'doubao-seedream-5-0-flash-260915', memStaleDays: 30, memArchiveCap: 40, memRecentCap: 20, memTurn: 0, memSumIdx: 0, memSumDay: '', memSumTurn: 0, showBotMem: false, botMem: [], mood: { warm: 52, energy: 55, at: 0 }, mailOn: true, mailTo: 'bjin3449@gmail.com', birthMark: '2026年11月25日' }, LS.get('xj_settings', {}));
+let settings = Object.assign({ base: '', key: '', model: '', models: DEFAULT_MODELS, temp: '0.7', autoMem: true, memModel: '', webSearch: false, webAuto: true, webAutoMax: 8, webDay: '', webUsed: 0, agentMode: false, agentSteps: 4, freeMode: false, freePreset: '', freeDepth: 0, freePrefill: '', rate: '10', payee: '', payqr: '', remindLedger: true, remindAt: '21:00', lastRemind: '', botBal: 200, botAllowBuy: true, botLog: [], selfItems: [], selfDay: '', drawOn: true, imgBase: 'https://ark.cn-beijing.volces.com/api/v3', imgKey: '', imgModel: 'doubao-seedream-5-0-flash-260915', memStaleDays: 30, memArchiveCap: 40, memRecentCap: 20, memTurn: 0, memSumIdx: 0, memSumDay: '', memSumTurn: 0, showBotMem: false, botMem: [], mood: { warm: 52, energy: 55, at: 0 }, mailOn: true, mailTo: 'bjin3449@gmail.com', birthMark: '2026年11月25日' }, LS.get('xj_settings', {}));
 if (!settings.birthMark) settings.birthMark = '2026年11月25日';
 let mainMessages = LS.get('xj_messages', []);
 let messages = mainMessages;
@@ -2296,15 +2386,14 @@ async function replyAs(p, participants, opt) {
       messages: [{ role: 'system', content: sys }, ...(await buildHistoryFor(p, searchQuery ? '（主人已经同意联网，去查吧）' : (opt && opt.tailHint)))],
       temperature: parseFloat(settings.temp) || 0.7
     };
+    let baseMsgs = null;
+    let freeDepth = 0;
     if (free) {
       const preset = String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT;
-      for (let i = body.messages.length - 1; i >= 0; i--) {
-        const mm = body.messages[i];
-        if (mm.role !== 'user') continue;
-        if (Array.isArray(mm.content)) mm.content.push({ type: 'text', text: '\n\n' + preset });
-        else mm.content = String(mm.content || '') + '\n\n' + preset;
-        break;
-      }
+      const prefill = String(settings.freePrefill || '').trim();
+      freeDepth = Math.max(0, Math.min(4, Number(settings.freeDepth) || 0));
+      baseMsgs = body.messages.slice();
+      body.messages = injectFree(body.messages, preset, prefill, freeDepth);
       body.temperature = Math.max(parseFloat(body.temperature) || 0.7, 0.95);
     }
     let raw = '';
@@ -2350,6 +2439,15 @@ async function replyAs(p, participants, opt) {
         signal: ac.signal
       });
     } finally { clearTimeout(timer); }
+    // 有些接口不接受中途出现的 system（深度注入会用），被拒就退回「贴最后」再来一次
+    if (!resp.ok && free && freeDepth > 0 && baseMsgs && (resp.status === 400 || resp.status === 422)) {
+      body.messages = injectFree(baseMsgs, String(settings.freePreset || '').trim() || FREE_PRESET_DEFAULT, String(settings.freePrefill || '').trim(), 0);
+      resp = await fetch(settings.base.replace(/\/$/, '') + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + settings.key },
+        body: JSON.stringify(body)
+      });
+    }
     if (!resp.ok) throw new Error('HTTP ' + resp.status + '：' + (await resp.text()).slice(0, 120));
     const data = await resp.json();
     // 联网请求出错时 HTTP 仍是 200，错误放在响应体里，这里必须显式检查
@@ -4388,6 +4486,8 @@ function loadSettingsToForm() {
   $('cfg-agent').checked = settings.agentMode === true;
   if ($('cfg-free')) $('cfg-free').checked = settings.freeMode === true;
   if ($('cfg-freepreset')) $('cfg-freepreset').value = settings.freePreset || '';
+  if ($('cfg-freedepth')) $('cfg-freedepth').value = Number(settings.freeDepth) || 0;
+  if ($('cfg-freeprefill')) $('cfg-freeprefill').value = settings.freePrefill || '';
   $('cfg-agentsteps').value = settings.agentSteps || 4;
   $('cfg-rate').value = settings.rate || '10';
   $('cfg-payee').value = settings.payee || '';
@@ -4411,6 +4511,28 @@ function loadSettingsToForm() {
   $('sv-imgs').checked = !!cloud.syncImages;
   setSyncStatus(cloudReady() ? '已登录，可以同步。' : '未开启同步。');
 }
+$('cfg-preset-load').onclick = async () => {
+  const id = $('cfg-preset-sel').value;
+  if (!id) { settings.freePreset = ''; saveAll(); $('cfg-freepreset').value = ''; if ($('cfg-preset-note')) $('cfg-preset-note').textContent = '已切回内置精简版'; return; }
+  try {
+    const r = await fetch('/presets/' + id + '.json');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    await applyPresetJson(await r.json(), id);
+    toast('预设载入了');
+  } catch (e) { toast('载入失败：' + (e.message || e)); }
+};
+$('cfg-preset-file').onclick = () => $('cfg-preset-input').click();
+$('cfg-preset-input').onchange = async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  try {
+    const txt = await f.text();
+    const json = JSON.parse(txt);
+    await applyPresetJson(json, f.name);
+    toast('预设载入了');
+  } catch (e) { toast('这个文件读不了：' + (e.message || e)); }
+  ev.target.value = '';
+};
 $('cfg-save').onclick = () => {
   const base = $('cfg-base').value.trim();
   const key = $('cfg-key').value.trim();
@@ -4433,6 +4555,8 @@ $('cfg-save').onclick = () => {
     agentSteps: Math.max(1, Math.min(8, Number($('cfg-agentsteps').value) || 4)),
     freeMode: $('cfg-free').checked,
     freePreset: $('cfg-freepreset').value,
+    freeDepth: Math.max(0, Math.min(4, Number($('cfg-freedepth').value) || 0)),
+    freePrefill: $('cfg-freeprefill').value,
     rate: $('cfg-rate').value.trim() || '10',
     payee: $('cfg-payee').value.trim(),
     remindLedger: $('cfg-remind').checked,
