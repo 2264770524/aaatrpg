@@ -634,6 +634,8 @@
 .dc-btn{border:1px solid #3a3530;background:#3a3530;color:#fff;border-radius:9px;padding:6px;font-size:12px;cursor:pointer}
 .dc-btn.ghost{background:#fff;color:#3a3530}
 .dc-btn[disabled]{opacity:.45;cursor:default}
+.deco-item{cursor:grab}
+.deco-item.dragging{cursor:grabbing;opacity:.92}
 .dc-album{margin-bottom:4px}
 .dc-album-top{font-size:13px;color:#3a3530;margin-bottom:6px}
 .dc-album-top b{font-size:15px}
@@ -1288,7 +1290,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-34';
+const XJ_BUILD = '2026-11-30-35';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -6457,8 +6459,6 @@ function roomSvgMarkup() {
   s += '<path d="M350 372 h26 l-4 34 h-18 z" fill="#c9a06a" stroke="' + ink + '" stroke-width="2"/>';
   s += '<g id="rmLeaf"><ellipse cx="363" cy="356" rx="14" ry="11" fill="#6f9c80" stroke="' + ink + '" stroke-width="2"/>';
   s += '<ellipse cx="350" cy="348" rx="9" ry="7" fill="#7fae8e" stroke="' + ink + '" stroke-width="1.6"/></g>';
-  // 上新家具：后层（地毯/书架/墙面/地面/窗台），在小机和桌子之下
-  s += '<g id="slot-deco-back"></g>';
   // 各处热区
   s += '<rect id="rmWinHit" x="14" y="24" width="112" height="92" fill="transparent" style="cursor:pointer"/>';
   s += '<circle id="rmClockHit" cx="168" cy="52" r="21" fill="transparent" style="cursor:pointer"/>';
@@ -6469,6 +6469,8 @@ function roomSvgMarkup() {
   s += '<rect id="rmMatHit" x="186" y="170" width="92" height="24" fill="transparent" style="cursor:pointer"/>';
   s += '</g>';
 
+  // 上新家具：后层（地毯/书架/墙面/地面/窗台），压在小机和桌子之下、热区之上（这样才能拖动）
+  s += '<g id="slot-deco-back"></g>';
   // 小机（先画，桌子压在上面形成遮挡）
   s += '<g id="rmBot" transform="translate(200,0)" style="cursor:pointer">';
   s += '<ellipse id="rmShadow" cx="0" cy="' + (gy - 2) + '" rx="27" ry="6" fill="#5b4a35" opacity=".16"/>';
@@ -6622,6 +6624,7 @@ const Room = {
   boot() {
     const host = $('room-svg');
     if (host && !host.firstChild) host.innerHTML = roomSvgMarkup();
+    if (typeof DecoShop !== 'undefined') DecoShop.bindDrag();
     this.bind();
     this.seg();
     this.apply();
@@ -7132,17 +7135,118 @@ const DecoShop = {
   isWearing(id) { const m = this.equipMap(); return Object.keys(m).some(k => m[k].indexOf(id) >= 0); },
   byId(id) { return this.items.filter(x => x.id === id)[0] || null; },
   /* 把一件 SVG 缩放到落点里；内层 <svg> 换成 <g>，否则会另开 viewport */
-  place(it, pos) {
+  /* 外层只管位置（拖动改它），内层只管缩放，两者分开才不会互相打架 */
+  place(it, pos, off) {
     const svg = String(it.svg || '');
     const m = /viewBox=["']([^"']+)["']/i.exec(svg);
     const n = m ? m[1].trim().split(/[\s,]+/).map(Number) : [0, 0, 100, 100];
     const vx = n[0] || 0, vy = n[1] || 0, vw = n[2] > 0 ? n[2] : 100, vh = n[3] > 0 ? n[3] : 100;
     const k = Math.min(pos.w / vw, pos.h / vh);
-    const dx = pos.x + (pos.w - vw * k) / 2 - vx * k;
-    const dy = pos.y + (pos.h - vh * k) - vy * k;
+    const bx = pos.x + (pos.w - vw * k) / 2 - vx * k;
+    const by = pos.y + (pos.h - vh * k) - vy * k;
+    const dx = (off && Number(off.dx)) || 0, dy = (off && Number(off.dy)) || 0;
     const inner = svg.replace(/<\?xml[^>]*>/i, '').trim()
       .replace(/^<svg\b[^>]*>/i, '<g>').replace(/<\/svg>\s*$/i, '</g>');
-    return '<g transform="translate(' + dx.toFixed(1) + ',' + dy.toFixed(1) + ') scale(' + k.toFixed(4) + ')">' + inner + '</g>';
+    return '<g class="deco-item" data-id="' + escapeHtml(it.id) + '" data-slot="' + escapeHtml(it.slot) + '"'
+      + ' data-bx="' + bx.toFixed(1) + '" data-by="' + by.toFixed(1) + '"'
+      + ' transform="translate(' + (bx + dx).toFixed(1) + ',' + (by + dy).toFixed(1) + ')">'
+      + '<g transform="scale(' + k.toFixed(4) + ')">' + inner + '</g></g>';
+  },
+  /* 拖动后的自定义偏移，按件 id 存 */
+  offMap() { const m = LS.get('xj_deco_off', {}); return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {}; },
+  offOf(id) { return this.offMap()[id] || null; },
+  setOff(id, dx, dy) {
+    const m = this.offMap();
+    if (!dx && !dy) delete m[id];
+    else m[id] = { dx: Math.round(dx * 10) / 10, dy: Math.round(dy * 10) / 10 };
+    LS.set('xj_deco_off', m);
+  },
+  resetOff(id) {
+    const m = this.offMap(); delete m[id]; LS.set('xj_deco_off', m);
+    this.paint();
+    toast('归位了');
+  },
+  /* 房间里按住摆件就能拖，松手记住偏移；双击归位 */
+  bindDrag() {
+    const host = $('room-svg');
+    if (!host || host.__decoDrag) return;
+    host.__decoDrag = 1;
+    const toUser = (svg, e) => {
+      try {
+        const p = svg.createSVGPoint();
+        p.x = e.clientX; p.y = e.clientY;
+        return p.matrixTransform(svg.getScreenCTM().inverse());
+      } catch (err) {
+        const r = svg.getBoundingClientRect();
+        return { x: (e.clientX - r.left) / (r.width || 1) * RM_W, y: (e.clientY - r.top) / (r.height || 1) * RM_H };
+      }
+    };
+    const findItem = (t) => (t && t.closest) ? t.closest('g.deco-item') : null;
+    let drag = null;
+    host.addEventListener('pointerdown', e => {
+      const g = findItem(e.target);
+      if (!g) return;
+      const svg = host.querySelector('svg');
+      if (!svg) return;
+      const id = g.getAttribute('data-id');
+      const pt = toUser(svg, e);
+      const off = this.offOf(id) || { dx: 0, dy: 0 };
+      drag = {
+        g, id, svg, pointerId: e.pointerId, last: Date.now(),
+        sx: pt.x, sy: pt.y, ox: Number(off.dx) || 0, oy: Number(off.dy) || 0,
+        bx: Number(g.getAttribute('data-bx')) || 0, by: Number(g.getAttribute('data-by')) || 0,
+        moved: false
+      };
+      g.classList.add('dragging');
+      const m = host.__decoClick || {};
+      host.__decoClick = { t: Date.now(), id: id };
+      try { g.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+    host.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const pt = toUser(drag.svg, e);
+      let dx = drag.ox + (pt.x - drag.sx);
+      let dy = drag.oy + (pt.y - drag.sy);
+      // 别拖出房间
+      const cx = drag.bx + dx, cy = drag.by + dy;
+      if (cx < -20) dx -= (cx + 20);
+      if (cx > RM_W + 20) dx -= (cx - RM_W - 20);
+      if (cy < -20) dy -= (cy + 20);
+      if (cy > RM_H + 20) dy -= (cy - RM_H - 20);
+      drag.dx = dx; drag.dy = dy; drag.moved = true;
+      drag.g.setAttribute('transform', 'translate(' + (drag.bx + dx).toFixed(1) + ',' + (drag.by + dy).toFixed(1) + ')');
+      e.preventDefault();
+    }, true);
+    const end = e => {
+      if (!drag) return;
+      const d = drag; drag = null;
+      d.g.classList.remove('dragging');
+      try { d.g.releasePointerCapture(d.pointerId); } catch (err) {}
+      if (d.moved && (Math.abs(d.dx - d.ox) > 1 || Math.abs(d.dy - d.oy) > 1)) {
+        this.setOff(d.id, d.dx, d.dy);
+        const it = this.byId(d.id);
+        toast('挪好了：' + ((it && it.name) || '这件'));
+      }
+    };
+    host.addEventListener('pointerup', end, true);
+    host.addEventListener('pointercancel', end, true);
+    // 双击归位
+    host.addEventListener('dblclick', e => {
+      const g = findItem(e.target);
+      if (!g) return;
+      const id = g.getAttribute('data-id');
+      if (!this.offOf(id)) return;
+      this.resetOff(id);
+      e.preventDefault();
+    }, true);
+    // 拖动后别触发房间的点击热区
+    host.addEventListener('click', e => {
+      const g = findItem(e.target);
+      if (!g) return;
+      e.stopPropagation();
+    }, true);
   },
   paint() {
     const back = $('slot-deco-back'), front = $('slot-deco-front');
@@ -7154,12 +7258,13 @@ const DecoShop = {
         const it = this.byId(id);
         const p = this.pos(slot, i);
         if (!it || !p || !it.svg) return;
-        const g = this.place(it, p);
+        const g = this.place(it, p, this.offOf(it.id));
         if (slot === 'desk') f += g; else b += g;
       });
     });
     if (back.innerHTML !== b) back.innerHTML = b;
     if (front.innerHTML !== f) front.innerHTML = f;
+    this.bindDrag();
   },
   buy(id) {
     const it = this.byId(id);
@@ -7407,6 +7512,9 @@ const Decor = {
     if (own) {
       foot = '<button class="dc-btn ' + (cur ? 'ghost' : '') + '" onclick="decoWear(\'' + it.id + '\')">'
         + (cur ? '正在用 · 收起来' : '换上') + '</button>';
+      if (cur && DecoShop.offOf(it.id)) {
+        foot += '<button class="dc-btn ghost" onclick="DecoShop.resetOff(\'' + it.id + '\')">归位</button>';
+      }
     } else {
       const can = wallet.bal >= it.price;
       foot = '<button class="dc-btn" ' + (can ? '' : 'disabled') + ' onclick="decoBuy(\'' + it.id + '\')">'

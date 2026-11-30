@@ -121,6 +121,14 @@ xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开�
 - `DecoShop.buySet(ids)`：只结算还没拥有的件、按 `setDiscount` 打折、买完 `wearSet()` 一次摆到各自槽位。
 - 单件买 = 买完立刻摆上；整套买 = 整套一起摆上（同槽位超过上限的会挤掉最早的）。
 
+## 5.12 房间里拖动摆件
+
+- 生成结构是**两层**：外层 `g.deco-item` 管位置（`translate` + `data-bx/by` 记基准），内层 `g` 管缩放（`scale`）。拖动只改外层 transform，别把缩放写回外层，否则会打架。
+- 监听挂在 `#room-svg` 的捕获阶段（pointerdown/move/up + dblclick），`paint()` 后自动 `bindDrag()` 一次。
+- 偏移存 localStorage `xj_deco_off = {id: {dx, dy}}`；拖出房间会被拉回来（留 20 的余量）。
+- 双击摆件归位；布置「上新」卡片在有用自定义位置时也会多一个「归位」按钮。
+- **`#slot-deco-back` 必须画在透明热区之后**（`rmWinHit`/`rmBedHit` 那些），否则热区盖在上面，摆件收不到 pointerdown。
+
 ## 6. 渲染注意（踩过的坑）
 
 - 工作台**不要用 `<img src="data:image/svg+xml,...">`**：模板缺 `xmlns` 会破图、且 SW 会缓存旧页面。现在是**内联 SVG**（`<div class="thumb">` 直接塞 `<svg>`），最稳。
