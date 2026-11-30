@@ -638,6 +638,9 @@
 .dc-album-top{font-size:13px;color:#3a3530;margin-bottom:6px}
 .dc-album-top b{font-size:15px}
 .dc-set .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
+.dc-setrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dc-setname{font-size:13px;font-weight:600;color:#3a3530}
+.dc-buyset{margin-left:auto;font-size:11.5px;padding:4px 10px;border-radius:999px;border:1px solid #3a3530;background:#3a3530;color:#fff}
 .dc-bar{height:4px;background:#eee4d0;border-radius:2px;overflow:hidden}
 .dc-bar i{display:block;height:100%;background:#e0a86a}
 @keyframes rmWave{0%,100%{transform:rotate(0)}30%{transform:rotate(-18deg)}70%{transform:rotate(-6deg)}}
@@ -1182,8 +1185,8 @@
       <div class="order-box" id="order-box"></div>
       <div id="order-list"></div>
 
-      <div class="sub-title">小屋新品</div>
-      <div id="deco-shop"><p class="hint">正在取…</p></div>
+      <div class="sub-title">小屋摆件</div>
+      <div><button class="chip" onclick="Decor.open()" style="padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:inherit">＋ 去「布置」里挑摆件</button></div>
 
       <div class="sub-title">商城</div>
       <div id="goods-list"></div>
@@ -1285,7 +1288,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-33';
+const XJ_BUILD = '2026-11-30-34';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4494,85 +4497,14 @@ function decoSvgBlock(svg) {
 }
 
 async function renderDecoShop() {
+  // 上新现在只走「布置小屋」（Decor 面板的「上新 / 图鉴」两个 tab），商城不再单独摆货架
   const box = $('deco-shop');
   if (!box) return;
-  try {
-    const r = await fetch('/api/deco?action=list');
-    const j = await r.json();
-    const shop = (j.shop || []).slice(-40);
-    if (!shop.length) { box.innerHTML = '<p class="hint">小屋还没有新品。去「⋯ → 🆕 上新」造几件。</p>'; return; }
-    const sets = {};
-    shop.forEach(it => { const k = it.setId || ('solo-' + it.id); (sets[k] = sets[k] || []).push(it); });
-    const owned = settings.ownedDeco || [];
-    box.innerHTML = Object.keys(sets).map(k => {
-      const items = sets[k];
-      const setInfo = items[0].setId ? { name: items[0].setName || '套装', discount: items[0].setDiscount || 1 } : null;
-      const raw = items.reduce((a, b) => a + Number(b.price || 0), 0);
-      const whole = setInfo ? Math.round(raw * setInfo.discount * 100) / 100 : raw;
-      const head = '<div class="deco-setrow"><span class="deco-setname">' + escapeHtml(setInfo ? setInfo.name : '单件') + '</span>'
-        + (setInfo && items.length > 1 ? '<button class="deco-buyset" data-set="' + escapeHtml(k) + '">整套 ' + whole + ' 贝</button>' : '')
-        + '</div>';
-      const cards = items.map(it => {
-        const has = owned.indexOf(it.id) >= 0;
-        const rar = it.rarity === 'legend' ? '传说' : it.rarity === 'rare' ? '稀有' : '';
-        return '<div class="deco-card">' + decoSvgBlock(it.svg)
-          + '<div class="deco-nm">' + escapeHtml(it.name) + (rar ? '<span class="deco-rar ' + it.rarity + '">' + rar + '</span>' : '')
-          + (it.festival ? '<span class="deco-rar">' + escapeHtml(it.festival) + '限定</span>' : '') + '</div>'
-          + (it.note ? '<div class="deco-note">' + escapeHtml(it.note) + '</div>' : '')
-          + '<div class="deco-meta">' + it.price + ' 贝</div>'
-          + (has ? '<button class="deco-buy" disabled>已有</button>'
-                 : '<button class="deco-buy" data-id="' + escapeHtml(it.id) + '">买下</button>')
-          + '</div>';
-      }).join('');
-      return '<div class="deco-set">' + head + '<div class="deco-grid">' + cards + '</div></div>';
-    }).join('');
-    box.querySelectorAll('.deco-buy').forEach(b => {
-      b.onclick = () => buyDeco(shop.find(x => x.id === b.dataset.id));
-    });
-    box.querySelectorAll('.deco-buyset').forEach(b => {
-      b.onclick = () => buyDecoSet(sets[b.dataset.set], wholeOf(sets[b.dataset.set]));
-    });
-  } catch (e) {
-    box.innerHTML = '<p class="hint">取不到新品：' + escapeHtml(String(e.message || e)) + '</p>';
-  }
-}
-
-function wholeOf(items) {
-  const raw = items.reduce((a, b) => a + Number(b.price || 0), 0);
-  const d = items[0] && items[0].setId ? (items[0].setDiscount || 1) : 1;
-  return Math.round(raw * d * 100) / 100;
-}
-
-function ownDeco(items) {
-  const owned = Array.isArray(settings.ownedDeco) ? settings.ownedDeco : [];
-  items.forEach(it => { if (owned.indexOf(it.id) < 0) owned.push(it.id); });
-  settings.ownedDeco = owned.slice(-300);
-  saveAll();
-}
-
-function buyDeco(it) {
-  if (!it) return;
-  if (wallet.bal < it.price) return toast('贝不够，先在上面充值');
-  wallet.bal = Math.round((wallet.bal - it.price) * 100) / 100;
-  saveWallet(); renderWallet();
-  ownDeco([it]);
-  toast('买下了：' + it.name + '，收进小屋仓库');
-  renderDecoShop();
-}
-
-function buyDecoSet(items, price) {
-  if (!items || !items.length) return;
-  if (wallet.bal < price) return toast('贝不够整套，先充值或单买');
-  wallet.bal = Math.round((wallet.bal - price) * 100) / 100;
-  saveWallet(); renderWallet();
-  ownDeco(items);
-  toast('整套拿下：' + items.length + ' 件，花了 ' + price + ' 贝');
-  renderDecoShop();
+  box.innerHTML = '';
 }
 
 function renderShop() {
   renderWallet(); renderFaces(); renderGoods(); renderItems(); renderOrders();
-  try { renderDecoShop(); } catch (e) {}
   if (curOrder && curOrder.status === 'pending') renderOrderBox(curOrder);
   else $('order-box').classList.remove('show');
 }
@@ -7261,6 +7193,34 @@ const DecoShop = {
       if (Room.shown) Room.say(it.name + '，放' + zh + '了。');
     }
   },
+  /* 整套：一次性买下该套里还没有的件，买完直接摆上 */
+  buySet(ids) {
+    const items = (ids || []).map(id => this.byId(id)).filter(Boolean);
+    if (!items.length) return;
+    const need = items.filter(it => !this.bought(it.id));
+    if (!need.length) { this.wearSet(items); return; }
+    const discount = items[0].setId ? (Number(items[0].setDiscount) || 1) : 1;
+    const price = Math.round(need.reduce((a, b) => a + (Number(b.price) || 0), 0) * discount);
+    if (wallet.bal < price) { toast('贝不够整套，还差 ' + Math.ceil(price - wallet.bal) + ' 贝'); return; }
+    wallet.bal = Math.round((wallet.bal - price) * 100) / 100;
+    saveWallet();
+    if (typeof renderWallet === 'function') renderWallet();
+    if (typeof ownDeco === 'function') ownDeco(need);
+    else {
+      const o = this.owned();
+      need.forEach(it => { if (o.indexOf(it.id) < 0) o.push(it.id); });
+      settings.ownedDeco = o.slice(-300); saveAll();
+    }
+    this.wearSet(items);
+    const name = items[0].setName || '这一套';
+    toast('整套拿下：' + name + ' ' + need.length + ' 件 · ' + price + ' 贝，已经摆进去了');
+    if (Room.shown) Room.say(name + '，一整套都摆好了。');
+  },
+  wearSet(items) {
+    (items || []).forEach(it => { if (this.bought(it.id)) this.wear(it.id, 1); });
+    this.paint();
+    if (typeof Decor !== 'undefined') Decor.render();
+  },
   takeOff(slot, id) {
     const map = this.equipMap();
     const arr = map[slot] || [];
@@ -7540,7 +7500,39 @@ const Decor = {
       body.innerHTML = '<div class="dc-src" style="grid-column:1/-1">货架还是空的。工作台里通过一件，这里就有了。</div>';
       return;
     }
-    body.innerHTML = DecoShop.items.map(it => this.shopCard(it)).join('');
+    // 按套装分组：一套整齐，单件单独成组
+    const groups = {};
+    DecoShop.items.forEach(it => {
+      const k = it.setId || ('solo-' + it.id);
+      (groups[k] = groups[k] || []).push(it);
+    });
+    const keys = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length);
+    body.innerHTML = keys.map(k => {
+      const items = groups[k];
+      const setInfo = items[0].setId ? { name: items[0].setName || '套装', discount: Number(items[0].setDiscount) || 1 } : null;
+      const own = items.filter(x => DecoShop.bought(x.id)).length;
+      const raw = items.reduce((a, b) => a + (Number(b.price) || 0), 0);
+      const whole = Math.round(raw * (setInfo ? setInfo.discount : 1));
+      const left = items.filter(x => !DecoShop.bought(x.id));
+      const leftPrice = Math.round(left.reduce((a, b) => a + (Number(b.price) || 0), 0) * (setInfo ? setInfo.discount : 1));
+      let head = '<div class="dc-setrow">'
+        + '<span class="dc-setname">' + escapeHtml(setInfo ? setInfo.name : (items[0].name || '单件')) + '</span>'
+        + (setInfo ? '<span class="dc-src">整套 ' + whole + ' 贝 · 已有 ' + own + '/' + items.length + '</span>' : '');
+      if (setInfo && left.length) {
+        head += '<button class="dc-buyset" data-ids="' + items.map(x => x.id).join(',') + '">买整套 ' + leftPrice + ' 贝</button>';
+      } else if (setInfo && items.length > 1) {
+        head += '<button class="dc-buyset" data-ids="' + items.map(x => x.id).join(',') + '">整套摆上</button>';
+      }
+      head += '</div>';
+      return '<div class="dc-set" style="grid-column:1/-1">' + head + '<div class="grid2">'
+        + items.map(it => this.shopCard(it)).join('') + '</div></div>';
+    }).join('');
+    body.querySelectorAll('.dc-buyset').forEach(b => {
+      b.onclick = () => {
+        const ids = String(b.dataset.ids || '').split(',').filter(Boolean);
+        DecoShop.buySet(ids);
+      };
+    });
   }
 };
 function decorAct(slot, key) { Decor.act(slot, key); }
