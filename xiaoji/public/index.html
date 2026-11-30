@@ -634,6 +634,10 @@
 .dc-btn{border:1px solid #3a3530;background:#3a3530;color:#fff;border-radius:9px;padding:6px;font-size:12px;cursor:pointer}
 .dc-btn.ghost{background:#fff;color:#3a3530}
 .dc-btn[disabled]{opacity:.45;cursor:default}
+.dc-album{margin-bottom:4px}
+.dc-album-top{font-size:13px;color:#3a3530;margin-bottom:6px}
+.dc-album-top b{font-size:15px}
+.dc-set .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
 .dc-bar{height:4px;background:#eee4d0;border-radius:2px;overflow:hidden}
 .dc-bar i{display:block;height:100%;background:#e0a86a}
 @keyframes rmWave{0%,100%{transform:rotate(0)}30%{transform:rotate(-18deg)}70%{transform:rotate(-6deg)}}
@@ -1281,7 +1285,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-32';
+const XJ_BUILD = '2026-11-30-33';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -4512,7 +4516,8 @@ async function renderDecoShop() {
         const has = owned.indexOf(it.id) >= 0;
         const rar = it.rarity === 'legend' ? '传说' : it.rarity === 'rare' ? '稀有' : '';
         return '<div class="deco-card">' + decoSvgBlock(it.svg)
-          + '<div class="deco-nm">' + escapeHtml(it.name) + (rar ? '<span class="deco-rar ' + it.rarity + '">' + rar + '</span>' : '') + '</div>'
+          + '<div class="deco-nm">' + escapeHtml(it.name) + (rar ? '<span class="deco-rar ' + it.rarity + '">' + rar + '</span>' : '')
+          + (it.festival ? '<span class="deco-rar">' + escapeHtml(it.festival) + '限定</span>' : '') + '</div>'
           + (it.note ? '<div class="deco-note">' + escapeHtml(it.note) + '</div>' : '')
           + '<div class="deco-meta">' + it.price + ' 贝</div>'
           + (has ? '<button class="deco-buy" disabled>已有</button>'
@@ -7385,7 +7390,7 @@ const Decor = {
     ov.id = 'decor-ov';
     ov.innerHTML = '<div class="dc-box">'
       + '<div class="dc-head"><span class="dc-title">布置小屋</span><span class="dc-wal" id="dc-wal"></span><button class="dc-x" id="dc-x">✕</button></div>'
-      + '<div class="dc-tabs"><button data-t="mine" class="on">我买的</button><button data-t="its">它挑的</button><button data-t="new">上新</button></div>'
+      + '<div class="dc-tabs"><button data-t="mine" class="on">我买的</button><button data-t="its">它挑的</button><button data-t="new">上新</button><button data-t="album">图鉴</button></div>'
       + '<div class="dc-body" id="decor-body"></div></div>';
     document.body.appendChild(ov);
     $('dc-x').onclick = () => this.close();
@@ -7451,7 +7456,8 @@ const Decor = {
     if (!/xmlns=/.test(inner)) inner = inner.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
     return '<div class="dc-card">'
       + '<div class="dc-prev">' + inner + '</div>'
-      + '<div class="dc-nm">' + escapeHtml(it.name || '?') + '<span class="dc-tag">' + rar + '</span></div>'
+      + '<div class="dc-nm">' + escapeHtml(it.name || '?') + '<span class="dc-tag">' + rar + '</span>'
+      + (it.festival ? '<span class="dc-tag">' + escapeHtml(it.festival) + '限定</span>' : '') + '</div>'
       + '<div class="dc-src">' + escapeHtml(slotZh) + ' ' + used + '/' + Math.max(1, sl.max) + (it.note ? ' · ' + escapeHtml(it.note) : '') + '</div>'
       + foot + '</div>';
   },
@@ -7460,8 +7466,69 @@ const Decor = {
     if (!body) return;
     if (wal) wal.innerHTML = '你的 <b>' + (Math.round(wallet.bal * 100) / 100) + '</b> 贝 · 它的 <b>' + botBalNow() + '</b> 贝';
     if (this.tab === 'new') { this.renderShop(); return; }
+    if (this.tab === 'album') { this.renderAlbum(); return; }
     const list = DECOR_ITEMS.filter(it => this.tab === 'its' ? it.src === 'bot' : it.src !== 'bot');
     body.innerHTML = list.map(it => this.card(it)).join('');
+  },
+  /* 图鉴：把上新家具当收集品，按槽位分区，标出已收集进度 */
+  albumStats() {
+    const items = DecoShop.items;
+    const total = items.length;
+    let got = 0, legend = [0, 0], rare = [0, 0], common = [0, 0];
+    items.forEach(it => {
+      const own = DecoShop.bought(it.id);
+      if (own) got++;
+      const z = it.rarity === 'legend' ? legend : (it.rarity === 'rare' ? rare : common);
+      z[1]++;
+      if (own) z[0]++;
+    });
+    return { total, got, legend, rare, common };
+  },
+  async renderAlbum() {
+    const body = $('decor-body');
+    if (!body) return;
+    if (!DecoShop.items.length) body.innerHTML = '<div class="dc-src" style="grid-column:1/-1">正在取图鉴…</div>';
+    await DecoShop.lib();
+    if (this.tab !== 'album' || !body) return;
+    if (!DecoShop.items.length) {
+      body.innerHTML = '<div class="dc-src" style="grid-column:1/-1">图鉴还是空的。工作台里通过一件，这里就记一笔。</div>';
+      return;
+    }
+    const st = this.albumStats();
+    const pct = st.total ? Math.round(st.got / st.total * 100) : 0;
+    const head = '<div class="dc-album" style="grid-column:1/-1">'
+      + '<div class="dc-album-top">已收集 <b>' + st.got + '</b>/' + st.total + '（' + pct + '%）</div>'
+      + '<div class="dc-bar"><i style="width:' + pct + '%"></i></div>'
+      + '<div class="dc-src">传说 ' + st.legend[0] + '/' + st.legend[1] + ' · 稀有 ' + st.rare[0] + '/' + st.rare[1] + ' · 普通 ' + st.common[0] + '/' + st.common[1] + '</div>'
+      + '</div>';
+    // 按槽位分区，槽位顺序跟后端一致，没东西的槽位不出现
+    const order = Object.keys(DecoShop.slots || {});
+    const groups = {};
+    DecoShop.items.forEach(it => { (groups[it.slot] = groups[it.slot] || []).push(it); });
+    const keys = order.filter(k => groups[k]).concat(Object.keys(groups).filter(k => order.indexOf(k) < 0));
+    const secs = keys.map(k => {
+      const sl = DecoShop.slotOf(k);
+      const list = groups[k];
+      const got = list.filter(it => DecoShop.bought(it.id)).length;
+      const cards = list.map(it => {
+        const own = DecoShop.bought(it.id);
+        const cur = DecoShop.isWearing(it.id);
+        const rar = it.rarity === 'legend' ? '传说' : (it.rarity === 'rare' ? '稀有' : '普通');
+        let inner = String(it.svg || '');
+        if (!/xmlns=/.test(inner)) inner = inner.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+        return '<div class="dc-card' + (own ? '' : ' lock') + '">'
+          + '<div class="dc-prev">' + inner + '</div>'
+          + '<div class="dc-nm">' + escapeHtml(it.name || '?') + '<span class="dc-tag">' + rar + '</span>'
+          + (it.festival ? '<span class="dc-tag">' + escapeHtml(it.festival) + '限定</span>' : '') + '</div>'
+          + '<div class="dc-src">' + (own ? (cur ? '正在用' : '已收集 · ' + it.price + ' 贝') : '未收集 · ' + it.price + ' 贝') + '</div>'
+          + (own ? '<button class="dc-btn ' + (cur ? 'ghost' : '') + '" onclick="decoWear(\'' + it.id + '\')">' + (cur ? '正在用 · 收起来' : '换上') + '</button>' : '')
+          + '</div>';
+      }).join('');
+      return '<div class="dc-set" style="grid-column:1/-1"><div class="dc-setrow"><span class="dc-setname">'
+        + escapeHtml(sl.zh || k) + '</span><span class="dc-src" style="margin-left:auto">' + got + '/' + list.length + '</span></div>'
+        + '<div class="grid2">' + cards + '</div></div>';
+    }).join('');
+    body.innerHTML = head + secs;
   },
   async renderShop() {
     const body = $('decor-body');

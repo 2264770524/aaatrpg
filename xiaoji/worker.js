@@ -748,6 +748,22 @@ const DECO_SLOTS = {
   ceiling:  { zh: '挂饰',   max: 2, spots: [{ x: 150, y: 0, w: 80, h: 34 }, { x: 44, y: 0, w: 58, h: 28 }] }
 };
 const DECO_SLOT = Object.keys(DECO_SLOTS);
+/* 节日限定：按北京时间的月-日判定，命中的批次统一换风格、提稀有度、加「限定」标记 */
+const DECO_FESTIVALS = [
+  { md: '01-01', name: '元旦',   style: 'nordic',   theme: '新年的第一束光' },
+  { md: '02-14', name: '情人节', style: 'retro',    theme: '暖光与一朵玫瑰' },
+  { md: '05-01', name: '劳动节', style: 'pastoral', theme: '晒过太阳的午后' },
+  { md: '10-01', name: '国庆',   style: 'chinese',  theme: '红旗与长街' },
+  { md: '12-24', name: '平安夜', style: 'cyber',    theme: '雪里的霓虹' },
+  { md: '12-25', name: '圣诞',   style: 'retro',    theme: '壁炉与松枝' },
+  { md: '12-31', name: '跨年',   style: 'magic',    theme: '倒数前的房间' }
+];
+function decoFestival(at) {
+  const bj = new Date((at || Date.now()) + 8 * 3600 * 1000);
+  const md = String(bj.getUTCMonth() + 1).padStart(2, '0') + '-' + String(bj.getUTCDate()).padStart(2, '0');
+  const f = DECO_FESTIVALS.filter(x => x.md === md)[0];
+  return f ? { md: md, name: f.name, style: f.style, theme: f.theme } : null;
+}
 const DECO_STYLES = {
   jp:        { zh: '日式',   hint: '原木色、低饱和、留白多，榻榻米与纸门的质感' },
   nordic:    { zh: '北欧',   hint: '浅木、白灰、几何线条，简洁但有细节' },
@@ -885,12 +901,14 @@ function decoSanitize(svg) {
   return { ok: true, elems, svg: /xmlns=/.test(s) ? s : s.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"') };
 }
 
-async function decoGenerate(env, count, styleKey, theme) {
+async function decoGenerate(env, count, styleKey, theme, festival) {
   const cfg = await readCfg(env);
   if (!cfg.base || !cfg.key || !cfg.model) throw new Error('先在网页设置里配好模型（会同步到云端）');
   const n = Math.max(1, Math.min(6, Number(count) || 2));
-  const st = DECO_STYLES[styleKey] || null;
-  const themeText = String(theme || '').slice(0, 20);
+  // 当天是节日就自动转成限定批次：风格/主题跟着节日走，稀有度和价格提一档
+  const fest = festival || decoFestival();
+  const st = DECO_STYLES[(fest && fest.style)] || DECO_STYLES[styleKey] || null;
+  const themeText = String((fest && fest.theme) || theme || '').slice(0, 20);
   const history = await readDeco(env);
   const recentNames = history.filter(x => x.state === 'shop').slice(-12).map(x => x.name);
   const recentSigs = new Set(history.slice(-30).map(x => decoSig(x.svg)));
@@ -935,7 +953,7 @@ async function decoGenerate(env, count, styleKey, theme) {
   const now = Date.now();
   // 套装骨架：整批同一个 setId，前端按 setId 成组展示、算整套价
   const setId = 'set-' + now.toString(36);
-  const setName = (st ? st.zh : '今日') + (themeText ? '·' + themeText : '');
+  const setName = (fest ? fest.name + '限定·' : '') + (st ? st.zh : '今日') + (themeText ? '·' + themeText : '');
   const setDiscount = n >= 3 ? 0.85 : 0.9;
   const passed = [], rejected = [];
   const batchSigs = new Set();
@@ -947,7 +965,8 @@ async function decoGenerate(env, count, styleKey, theme) {
     if (batchSigs.has(sig)) { rejected.push({ name: (it && it.name) || '?', why: '和同批另一件造型一样' }); return; }
     if (recentSigs.has(sig)) { rejected.push({ name: (it && it.name) || '?', why: '和之前上过的太像' }); return; }
     batchSigs.add(sig);
-    const price = Math.max(30, Math.min(600, Number(it && it.price) || 120));
+    let price = Math.max(30, Math.min(600, Number(it && it.price) || 120));
+    if (fest) price = Math.round(Math.min(600, price * 1.2));
     passed.push({
       id: 'deco-' + now.toString(36) + '-' + i,
       name: String((it && it.name) || '摆件').slice(0, 12),
@@ -957,7 +976,9 @@ async function decoGenerate(env, count, styleKey, theme) {
       style: st ? st.zh : '',
       batch: setName,
       setId, setName, setIndex: i, setDiscount,
-      rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
+      festival: fest ? fest.name : '',
+      rarity: fest ? (price >= 300 ? 'legend' : 'rare')
+        : (price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common')),
       svg: String(svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(),
       state: 'pending'
@@ -965,7 +986,7 @@ async function decoGenerate(env, count, styleKey, theme) {
   });
   const list = await readDeco(env);
   await writeDeco(env, list.concat(passed));
-  return { passed, rejected, set: { id: setId, name: setName, discount: setDiscount, count: passed.length } };
+  return { passed, rejected, festival: fest ? fest.name : '', set: { id: setId, name: setName, discount: setDiscount, count: passed.length } };
 }
 
 async function decoVariant(env, id, n) {
@@ -1326,10 +1347,11 @@ async function decoDaily(env) {
     const cfg = await readCfg(env);
     if (!cfg.base || !cfg.key || !cfg.model) return;
     const keys = Object.keys(DECO_STYLES);
-    const style = keys[Math.floor(Math.random() * keys.length)];
+    const fest = decoFestival();
+    const style = fest ? fest.style : keys[Math.floor(Math.random() * keys.length)];
     const themes = ['窗边', '夜灯', '书桌一角', '角落的安静', '雨天'];
-    const theme = themes[Math.floor(Math.random() * themes.length)];
-    const r = await decoGenerate(env, 3, style, theme);
+    const theme = fest ? fest.theme : themes[Math.floor(Math.random() * themes.length)];
+    const r = await decoGenerate(env, 3, style, theme, fest);
     await env.XJ_KV.put('deco:day', day);
     if (!r.passed || !r.passed.length) return;
     if (env.DECO_AUTO_SHOP === '1') {
@@ -1338,6 +1360,7 @@ async function decoDaily(env) {
       await writeDeco(env, list);
     }
     const names = r.passed.map(x => x.name).slice(0, 3).join('、');
-    await notifyPush(env, '今天上新了', DECO_STYLES[style].zh + '·' + theme + '：' + names + (env.DECO_AUTO_SHOP === '1' ? '（已上架）' : '（待审核）'));
+    const head = fest ? (fest.name + '限定 · ' + (DECO_STYLES[style] ? DECO_STYLES[style].zh : style) + '·' + theme) : ((DECO_STYLES[style] ? DECO_STYLES[style].zh : style) + '·' + theme);
+    await notifyPush(env, fest ? ('今天是' + fest.name + '，上新了限定') : '今天上新了', head + '：' + names + (env.DECO_AUTO_SHOP === '1' ? '（已上架）' : '（待审核）'));
   } catch (e) { /* 没配模型就安静跳过 */ }
 }
