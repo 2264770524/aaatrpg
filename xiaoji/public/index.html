@@ -435,6 +435,9 @@
   .rm-zoom button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(20,22,28,.55); color: #fff; font-size: 17px; line-height: 1; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); }
   .rm-zoom button:active { transform: scale(.94); }
   .rm-weather { display: none; align-items: center; gap: 4px; font-size: 11.5px; padding: 4px 10px; border-radius: 10px; background: rgba(255,255,255,.72); color: #5b5449; border: 1px solid rgba(0,0,0,.06); }
+  .rm-decor { display: flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 5px 11px; border-radius: 10px;
+    background: #3a3530; color: #fff8ec; border: 1px solid #3a3530; white-space: nowrap; }
+  .rm-decor:active { transform: scale(.96); }
   @keyframes rmfall { from { transform: translateY(-12px) } to { transform: translateY(14px) } }
   #rmRainDrop line { animation: rmfall .52s linear infinite; }
   #rmRainDrop line:nth-child(2n) { animation-duration: .4s; }
@@ -706,6 +709,7 @@
     </div>
     <div class="chips">
       <button class="model-chip" id="model-chip" title="点这里切换模型">🧠 <span class="nm" id="model-chip-name">未设置</span></button>
+      <button class="model-chip icon-chip" id="room-entry" title="回小屋">🏠</button>
       <button class="model-chip icon-chip" id="search-btn" title="搜索聊天记录">🔍</button>
       <button class="model-chip icon-chip" id="more-btn" title="更多">⋯</button>
       <!-- 原来的入口留在这里，只是不显示，供「更多」菜单调用 -->
@@ -769,6 +773,7 @@
         <button data-m="3d">3D 立体</button>
       </div>
       <span class="rm-weather" id="rm-weather">天气</span>
+      <button class="rm-decor" id="rm-decor" title="布置小屋">🛠 布置</button>
       <span class="rm-tip" id="room-tip">拖动可转动房间</span>
     </div>
     <div class="room-wrap" id="room-wrap">
@@ -1290,7 +1295,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-35';
+const XJ_BUILD = '2026-11-30-36';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -5861,6 +5866,10 @@ function initSkinVoice() {
     };
   }
 
+  const reEntry = $('room-entry');
+  if (reEntry) reEntry.onclick = () => $('room-btn').click();
+  const rmDec = $('rm-decor');
+  if (rmDec) rmDec.onclick = () => Decor.open();
   const rb = $('room-btn');
   if (rb) rb.onclick = () => {
     const cur = document.querySelector('.view.active');
