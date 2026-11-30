@@ -9,7 +9,7 @@ export default {
     ctx.waitUntil(checkPresence(env));
     ctx.waitUntil(morningBrief(env));
     ctx.waitUntil(nightDiary(env));
-    ctx.waitUntil(decoDaily(env));
+    ctx.waitUntil(decoWeekly(env));
   },
   async fetch(request, env, ctx) {
     pickKey(env);
@@ -901,6 +901,133 @@ function decoSanitize(svg) {
   return { ok: true, elems, svg: /xmlns=/.test(s) ? s : s.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"') };
 }
 
+/* ===== 自动质检 =====
+   两层：decoAudit 纯规则体检（不花钱），decoCritique 让模型自己打分（一次批量调用）。
+   规则分和模型分加权成 score；低于 DECO_MIN_SCORE 的直接丢，低于 DECO_OK_SCORE 的标 low。 */
+const DECO_MIN_SCORE = 55;
+const DECO_OK_SCORE = 72;
+
+function decoAudit(svg) {
+  const s = String(svg || '');
+  const issues = [];
+  let score = 100;
+  const vbm = /viewBox\s*=\s*["']([^"']+)["']/i.exec(s);
+  const vb = vbm ? vbm[1].trim().split(/[\s,]+/).map(Number) : [0, 0, 100, 100];
+  const vx = vb[0] || 0, vy = vb[1] || 0, vw = vb[2] > 0 ? vb[2] : 100, vh = vb[3] > 0 ? vb[3] : 100;
+  const num1 = (tag, key) => {
+    const m = new RegExp('\\b' + key + '\\s*=\\s*["\\\']?(-?[\\d.]+)', 'i').exec(tag);
+    return m ? Number(m[1]) : NaN;
+  };
+  const tags = s.match(/<(rect|circle|ellipse|line|path|polygon|polyline)\b[^>]*>/gi) || [];
+  if (tags.length < 3) { score -= 20; issues.push('图元太少'); }
+
+  let degenerate = 0, outside = 0, area = 0;
+  const pad = 0.06;
+  const ox0 = vx - vw * pad, ox1 = vx + vw * (1 + pad), oy0 = vy - vh * pad, oy1 = vy + vh * (1 + pad);
+  tags.forEach(tag => {
+    const name = (/^<(\w+)/.exec(tag) || [])[1].toLowerCase();
+    let x0 = NaN, y0 = NaN, x1 = NaN, y1 = NaN;
+    if (name === 'rect') {
+      const x = num1(tag, 'x'), y = num1(tag, 'y'), w = num1(tag, 'width'), h = num1(tag, 'height');
+      if (!(w > 0) || !(h > 0) || !isFinite(x) || !isFinite(y)) degenerate++;
+      else { x0 = x; y0 = y; x1 = x + w; y1 = y + h; }
+    } else if (name === 'circle') {
+      const cx = num1(tag, 'cx'), cy = num1(tag, 'cy'), r = num1(tag, 'r');
+      if (!(r > 0) || !isFinite(cx) || !isFinite(cy)) degenerate++;
+      else { x0 = cx - r; y0 = cy - r; x1 = cx + r; y1 = cy + r; }
+    } else if (name === 'ellipse') {
+      const cx = num1(tag, 'cx'), cy = num1(tag, 'cy'), rx = num1(tag, 'rx'), ry = num1(tag, 'ry');
+      if (!(rx > 0) || !(ry > 0) || !isFinite(cx) || !isFinite(cy)) degenerate++;
+      else { x0 = cx - rx; y0 = cy - ry; x1 = cx + rx; y1 = cy + ry; }
+    } else if (name === 'line') {
+      const x1v = num1(tag, 'x1'), y1v = num1(tag, 'y1'), x2v = num1(tag, 'x2'), y2v = num1(tag, 'y2');
+      if (![x1v, y1v, x2v, y2v].every(isFinite)) degenerate++;
+      else { x0 = Math.min(x1v, x2v); x1 = Math.max(x1v, x2v); y0 = Math.min(y1v, y2v); y1 = Math.max(y1v, y2v); }
+    } else if (name === 'path') {
+      const d = (/d\s*=\s*["']([^"']*)["']/i.exec(tag) || [])[1] || '';
+      if (!d.trim()) degenerate++;
+      else if (/NaN|undefined|Infinity/i.test(d)) { degenerate++; issues.push('path 数据里有非法值'); }
+      else {
+        const nums = d.match(/-?\d+(\.\d+)?/g) || [];
+        const vals = nums.map(Number).filter(isFinite);
+        if (vals.length >= 2) {
+          const xs = [], ys = [];
+          for (let k = 0; k + 1 < vals.length; k += 2) { xs.push(vals[k]); ys.push(vals[k + 1]); }
+          if (xs.length) { x0 = Math.min.apply(null, xs); x1 = Math.max.apply(null, xs); y0 = Math.min.apply(null, ys); y1 = Math.max.apply(null, ys); }
+        }
+      }
+    } else {
+      const nums = (tag.match(/-?\d+(\.\d+)?/g) || []).map(Number).filter(isFinite);
+      if (nums.length >= 4) {
+        const xs = [], ys = [];
+        for (let k = 0; k + 1 < nums.length; k += 2) { xs.push(nums[k]); ys.push(nums[k + 1]); }
+        x0 = Math.min.apply(null, xs); x1 = Math.max.apply(null, xs); y0 = Math.min.apply(null, ys); y1 = Math.max.apply(null, ys);
+      }
+    }
+    if (isFinite(x0) && isFinite(x1) && isFinite(y0) && isFinite(y1)) {
+      if (x1 < ox0 || x0 > ox1 || y1 < oy0 || y0 > oy1) outside++;
+      area += Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+    }
+  });
+
+  if (degenerate) { score -= Math.min(50, degenerate * 25); issues.push(degenerate + ' 个退化图元（宽高或半径是 0）'); }
+  if (outside) { score -= Math.min(40, outside * 10); issues.push(outside + ' 个图元画到画布外'); }
+  const colors = (s.match(/#[0-9a-fA-F]{3,8}\b/g) || []).map(c => c.toLowerCase());
+  const uniq = new Set(colors);
+  if (!colors.length) { score -= 20; issues.push('没有任何颜色值（可能是纯线框）'); }
+  if (uniq.size > 10) { score -= Math.min(20, (uniq.size - 10) * 5); issues.push('颜色太多（' + uniq.size + ' 种）'); }
+  if (uniq.size === 1) { score -= 8; issues.push('只有一种颜色'); }
+  const cover = area / (vw * vh);
+  if (cover < 0.12) { score -= 15; issues.push('画面太空'); }
+  if (cover > 2.2) { score -= 10; issues.push('图形叠得太满，可能糊在一起'); }
+  if (tags.length > 60) { score -= 10; issues.push('图元过多（' + tags.length + ' 个）'); }
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  return { score, issues, elems: tags.length, colors: uniq.size, cover: Math.round(cover * 100) / 100 };
+}
+
+const DECO_CRITIQUE_PROMPT = `你是 2D 手绘房间的场景美术，现在做上架前质检。
+输入是若干件候选家具的 SVG 源码。只评判，不要改图、不要输出 SVG。
+对每一件按四项各 0~25 分：
+1 形体清楚：一眼能认出是什么东西
+2 比例合理：不歪、不塌、不头重脚轻
+3 配色协调：同色系、不脏、不刺眼
+4 画布贴合：在 100×100 里既不空也不挤，没有明显画到框外
+输出严格 JSON 数组，不要 markdown、不要解释：
+[{"i":0,"score":0~100 的整数,"why":"一句中文，指出最主要的问题；确实没问题写「可以」"}]
+数量必须和输入条数一致。`;
+
+async function decoCritique(cfg, items) {
+  if (!cfg || !cfg.base || !cfg.key || !cfg.model || !items.length) return null;
+  try {
+    const r = await fetch(cfg.base.replace(/\/$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + cfg.key, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: cfg.model, temperature: 0.2,
+        messages: [
+          { role: 'system', content: DECO_CRITIQUE_PROMPT },
+          { role: 'user', content: items.map((it, i) => '#' + i + ' ' + it.name + '（' + it.slot + '）\n' + it.svg).join('\n\n') }
+        ]
+      })
+    });
+    const j = await r.json();
+    let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+    txt = txt.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const a = txt.indexOf('['), b = txt.lastIndexOf(']');
+    if (a < 0 || b < a) return null;
+    const arr = JSON.parse(txt.slice(a, b + 1));
+    if (!Array.isArray(arr)) return null;
+    const out = [];
+    arr.forEach(x => {
+      if (!x || typeof x !== 'object') return;
+      const i = Number(x.i);
+      if (!isFinite(i) || i < 0 || i >= items.length) return;
+      out[i] = { score: Math.max(0, Math.min(100, Math.round(Number(x.score) || 0))), why: String(x.why || '').slice(0, 60) };
+    });
+    return out;
+  } catch (e) { return null; }
+}
+
 async function decoGenerate(env, count, styleKey, theme, festival) {
   const cfg = await readCfg(env);
   if (!cfg.base || !cfg.key || !cfg.model) throw new Error('先在网页设置里配好模型（会同步到云端）');
@@ -957,6 +1084,7 @@ async function decoGenerate(env, count, styleKey, theme, festival) {
   const setDiscount = n >= 3 ? 0.85 : 0.9;
   const passed = [], rejected = [];
   const batchSigs = new Set();
+  const cands = [];
   arr.slice(0, 8).forEach((it, i) => {
     const chk = decoSanitize(it && it.svg);
     if (!chk.ok) { rejected.push({ name: (it && it.name) || '?', why: chk.why }); return; }
@@ -967,19 +1095,46 @@ async function decoGenerate(env, count, styleKey, theme, festival) {
     batchSigs.add(sig);
     let price = Math.max(30, Math.min(600, Number(it && it.price) || 120));
     if (fest) price = Math.round(Math.min(600, price * 1.2));
-    passed.push({
-      id: 'deco-' + now.toString(36) + '-' + i,
+    cands.push({
+      idx: i, svgOut: svgOut, price: price,
       name: String((it && it.name) || '摆件').slice(0, 12),
       slot: DECO_SLOT.indexOf(it && it.slot) >= 0 ? it.slot : 'floor',
-      price: price,
-      note: String((it && it.note) || '').slice(0, 30),
+      note: String((it && it.note) || '').slice(0, 30)
+    });
+  });
+
+  // 质检：规则体检必做，模型自评再补一次（拿不到就只用规则分）
+  cands.forEach(c => { c.audit = decoAudit(c.svgOut); });
+  const crit = await decoCritique(cfg, cands.map(c => ({ name: c.name, slot: c.slot, svg: c.svgOut })));
+  cands.forEach(c => {
+    const rule = c.audit.score;
+    const m = crit && crit[c.idx] ? crit[c.idx] : null;
+    const score = m ? Math.round(rule * 0.4 + m.score * 0.6) : rule;
+    const why = [].concat(c.audit.issues || []);
+    if (m && m.why && m.why !== '可以') why.push(m.why);
+    why.length = Math.min(why.length, 3);
+    if (score < DECO_MIN_SCORE) {
+      rejected.push({ name: c.name, why: '质检没过（' + score + ' 分）' + (why.length ? '：' + why[0] : '') });
+      return;
+    }
+    passed.push({
+      id: 'deco-' + now.toString(36) + '-' + c.idx,
+      name: c.name,
+      slot: c.slot,
+      price: c.price,
+      note: c.note,
       style: st ? st.zh : '',
       batch: setName,
-      setId, setName, setIndex: i, setDiscount,
+      setId, setName, setIndex: passed.length, setDiscount,
       festival: fest ? fest.name : '',
-      rarity: fest ? (price >= 300 ? 'legend' : 'rare')
-        : (price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common')),
-      svg: String(svgOut).slice(0, 20000),
+      rarity: fest ? (c.price >= 300 ? 'legend' : 'rare')
+        : (c.price >= 300 ? 'legend' : (c.price >= 120 ? 'rare' : 'common')),
+      score: score,
+      ruleScore: rule,
+      modelScore: m ? m.score : null,
+      audit: why,
+      low: score < DECO_OK_SCORE,
+      svg: String(c.svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(),
       state: 'pending'
     });
@@ -1027,6 +1182,8 @@ async function decoVariant(env, id, n) {
     const svgOut = chk.svg || it.svg;
     if (decoSig(svgOut) === baseSig) { rejected.push({ name: (it && it.name) || '?', why: '和原版一样' }); return; }
     const price = Math.max(30, Math.min(600, Number(it && it.price) || base.price));
+    const au = decoAudit(svgOut);
+    if (au.score < DECO_MIN_SCORE) { rejected.push({ name: (it && it.name) || '?', why: '质检没过（' + au.score + ' 分）' + (au.issues.length ? '：' + au.issues[0] : '') }); return; }
     passed.push({
       id: 'deco-' + now.toString(36) + '-v' + i,
       name: String((it && it.name) || base.name + '变体').slice(0, 12),
@@ -1036,6 +1193,7 @@ async function decoVariant(env, id, n) {
       setId: base.setId || '', setName: base.setName || '', setIndex: base.setIndex,
       setDiscount: base.setDiscount,
       rarity: price >= 300 ? 'legend' : (price >= 120 ? 'rare' : 'common'),
+      score: au.score, ruleScore: au.score, modelScore: null, audit: au.issues.slice(0, 3), low: au.score < DECO_OK_SCORE,
       variantOf: base.id,
       svg: String(svgOut).slice(0, 20000),
       createdAt: new Date().toISOString(), state: 'pending'
@@ -1092,7 +1250,8 @@ async function decoApi(request, env, url) {
       ok: true,
       templates: DECO_TEMPLATES,
       slots: DECO_SLOTS,
-      pending: list.filter(x => x.state === 'pending'),
+      pending: list.filter(x => x.state === 'pending')
+        .sort((a, b) => (b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score)),
       shop: list.filter(x => x.state === 'shop'),
       sets: decoSets(list),
       rejected: list.filter(x => x.state === 'rejected').slice(-40)
@@ -1334,16 +1493,20 @@ async function mailApi(request, env, url) {
 }
 
 
-/* ================= 每日自动上新 =================
-   cron 每分钟跑；北京时间 9 点后第一次触发时生成一批（每天一次），推一条通知。
-   DECO_AUTO_SHOP=1 时直接上架，否则进待审核。
+/* ================= 每周自动上新 =================
+   cron 每分钟跑；北京时间每周一 9 点那一小时里第一次触发时生成一批（每周一次），推一条通知。
+   失败会记 deco:fail，30 分钟内不再重试（否则每分钟一次会把额度烧光）。
+   DECO_AUTO_SHOP=1 时直接上架（只上 score>=75 的），否则全部进待审核。
 */
-async function decoDaily(env) {
+async function decoWeekly(env) {
   try {
     const bj = new Date(Date.now() + 8 * 3600 * 1000);
     if (bj.getUTCHours() !== 9) return;
+    if (bj.getUTCDay() !== 1) return;   // 1 = 周一
     const day = bj.toISOString().slice(0, 10);
-    if (await env.XJ_KV.get('deco:day') === day) return;
+    if (await env.XJ_KV.get('deco:week') === day) return;
+    const lastFail = Number(await env.XJ_KV.get('deco:fail') || 0) || 0;
+    if (Date.now() - lastFail < 30 * 60000) return;
     const cfg = await readCfg(env);
     if (!cfg.base || !cfg.key || !cfg.model) return;
     const keys = Object.keys(DECO_STYLES);
@@ -1352,15 +1515,19 @@ async function decoDaily(env) {
     const themes = ['窗边', '夜灯', '书桌一角', '角落的安静', '雨天'];
     const theme = fest ? fest.theme : themes[Math.floor(Math.random() * themes.length)];
     const r = await decoGenerate(env, 3, style, theme, fest);
-    await env.XJ_KV.put('deco:day', day);
+    await env.XJ_KV.put('deco:week', day);
     if (!r.passed || !r.passed.length) return;
-    if (env.DECO_AUTO_SHOP === '1') {
+    const shopable = r.passed.filter(p => (p.score == null ? 100 : p.score) >= 75);
+    if (env.DECO_AUTO_SHOP === '1' && shopable.length) {
       const list = await readDeco(env);
-      list.forEach(x => { if (r.passed.some(p => p.id === x.id)) x.state = 'shop'; });
+      list.forEach(x => { if (shopable.some(p => p.id === x.id)) x.state = 'shop'; });
       await writeDeco(env, list);
     }
-    const names = r.passed.map(x => x.name).slice(0, 3).join('、');
+    const names = r.passed.map(x => x.name + (x.score != null ? '(' + x.score + ')' : '')).slice(0, 3).join('、');
     const head = fest ? (fest.name + '限定 · ' + (DECO_STYLES[style] ? DECO_STYLES[style].zh : style) + '·' + theme) : ((DECO_STYLES[style] ? DECO_STYLES[style].zh : style) + '·' + theme);
     await notifyPush(env, fest ? ('今天是' + fest.name + '，上新了限定') : '今天上新了', head + '：' + names + (env.DECO_AUTO_SHOP === '1' ? '（已上架）' : '（待审核）'));
-  } catch (e) { /* 没配模型就安静跳过 */ }
+  } catch (e) {
+    // 记一笔，30 分钟内别再来（模型挂了/额度用完时避免每分钟重试）
+    try { await env.XJ_KV.put('deco:fail', String(Date.now())); } catch (err) {}
+  }
 }

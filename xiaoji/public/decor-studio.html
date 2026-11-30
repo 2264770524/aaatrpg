@@ -125,7 +125,9 @@ function card(it, live) {
   d.innerHTML = svgInline(it.svg)
     + '<div class="nm">' + it.name + rar + '</div>'
     + (it.note ? '<div class="note">' + it.note + '</div>' : '')
-    + '<div class="meta">' + it.slot + ' · ' + it.price + ' 贝' + (it.batch ? ' · ' + it.batch : '') + '</div>';
+    + '<div class="meta">' + it.slot + ' · ' + it.price + ' 贝' + (it.batch ? ' · ' + it.batch : '')
+    + (it.score != null ? ' · <b class="' + (it.score >= 72 ? 'ok' : 'no') + '">质检 ' + it.score + '</b>' : '') + '</div>'
+    + (it.audit && it.audit.length ? '<div class="meta" style="color:#a06a2a">' + it.audit.join('；') + '</div>' : '');
   const acts = document.createElement('div');
   acts.className = 'acts';
   if (live) {
