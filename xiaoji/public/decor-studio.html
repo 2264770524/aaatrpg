@@ -153,18 +153,27 @@ function card(it, live) {
   return d;
 }
 
-/* ===== 房间预览：按主站房间的坐标系（400×520，墙高 176）把家具放进槽位 ===== */
-const PV_SLOT = {
-  rug:    { x: 96,  y: 366, w: 216, h: 96 },   // 地毯：主站 ellipse 84..324 / 358..466
-  floor:  { x: 326, y: 332, w: 76,  h: 82 },   // 右下盆栽位
-  desk:   { x: 176, y: 300, w: 96,  h: 70 },   // 桌面 y=370
-  wall:   { x: 300, y: 16,  w: 72,  h: 64 },   // 书架上方挂画位
-  window: { x: 28,  y: 30,  w: 78,  h: 74 },   // 窗台
-  shelf:  { x: 288, y: 112, w: 100, h: 214 }   // 书架
+/* ===== 房间预览：坐标跟 worker 的 DECO_SLOTS 一套（400×520，墙高 176） ===== */
+/* 接口 list 会下发 slots；这份兜底只在拿不到时用 */
+const PV_SLOT_FALLBACK = {
+  floor:    { zh: '地面',   max: 3, spots: [{ x: 320, y: 330, w: 84, h: 86 }, { x: 8, y: 400, w: 76, h: 78 }, { x: 328, y: 430, w: 88, h: 74 }] },
+  wall:     { zh: '墙面',   max: 3, spots: [{ x: 288, y: 16, w: 100, h: 76 }, { x: 112, y: 76, w: 80, h: 64 }, { x: 200, y: 8, w: 52, h: 40 }] },
+  desk:     { zh: '桌面',   max: 2, spots: [{ x: 180, y: 298, w: 66, h: 72 }, { x: 230, y: 306, w: 48, h: 62 }] },
+  rug:      { zh: '地毯',   max: 1, spots: [{ x: 96, y: 366, w: 216, h: 96 }] },
+  window:   { zh: '窗台',   max: 1, spots: [{ x: 28, y: 30, w: 78, h: 74 }] },
+  shelf:    { zh: '书架',   max: 2, spots: [{ x: 290, y: 118, w: 96, h: 108 }, { x: 290, y: 232, w: 96, h: 90 }] },
+  shelfTop: { zh: '书架顶', max: 2, spots: [{ x: 284, y: 58, w: 46, h: 40 }, { x: 334, y: 60, w: 50, h: 38 }] },
+  bed:      { zh: '枕边',   max: 2, spots: [{ x: 34, y: 304, w: 60, h: 50 }, { x: 108, y: 336, w: 54, h: 46 }] },
+  door:     { zh: '门口',   max: 1, spots: [{ x: 190, y: 162, w: 88, h: 30 }] },
+  ceiling:  { zh: '挂饰',   max: 2, spots: [{ x: 150, y: 0, w: 80, h: 34 }, { x: 44, y: 0, w: 58, h: 28 }] }
 };
-const PV_ORDER = ['rug', 'window', 'wall', 'shelf', 'floor', 'desk'];
-const pvItems = new Map();
+let PST = PV_SLOT_FALLBACK;
+const pvItems = new Map();   // slot -> [item, ...]
 
+function pvSlotOf(slot) {
+  const s = PST[slot];
+  return (s && s.spots && s.spots.length) ? s : { zh: slot, max: 1, spots: [] };
+}
 function pvVb(svg) {
   const m = /viewBox=["']([^"']+)["']/i.exec(String(svg || ''));
   const n = m ? m[1].trim().split(/[\s,]+/).map(Number) : [0, 0, 100, 100];
@@ -203,12 +212,11 @@ function pvRoomShell() {
   s += '<rect x="24" y="300" width="128" height="88" rx="8" fill="#f4ece0" stroke="' + I + '" stroke-width="2"/>';
   s += '<rect x="24" y="300" width="128" height="26" rx="8" fill="#e8dcc8" stroke="' + I + '" stroke-width="2"/>';
   s += '<rect x="38" y="308" width="40" height="14" rx="7" fill="#fffdf8" stroke="' + I + '" stroke-width="1.6"/>';
-  s += '<path d="M24 352 q32 -10 64 0 t64 0" fill="none" stroke="#e2d3ba" stroke-width="2"/>';
-  // 底景：书架（右侧，家具放上去会压住）
+  // 底景：书架
   s += '<ellipse cx="337" cy="330" rx="58" ry="9" fill="#5b4732" opacity=".14"/>';
   s += '<rect x="288" y="114" width="100" height="212" rx="7" fill="#efe0c6" stroke="' + I + '" stroke-width="2"/>';
   s += '<rect x="288" y="182" width="100" height="3" fill="#dcc9a8"/><rect x="288" y="250" width="100" height="3" fill="#dcc9a8"/>';
-  // 底景：地毯底（半透明，自己放的地毯会盖住它）
+  // 底景：地毯底（自己放的地毯会盖住它）
   s += '<ellipse cx="204" cy="412" rx="118" ry="52" fill="#e3d3b8" opacity=".55" stroke="' + I + '" stroke-width="1.6"/>';
   // 底景：桌子
   s += '<ellipse cx="223" cy="424" rx="52" ry="7" fill="#5b4732" opacity=".12"/>';
@@ -219,42 +227,67 @@ function pvRoomShell() {
   s += '<ellipse cx="363" cy="410" rx="17" ry="4.5" fill="#5b4732" opacity=".16"/>';
   s += '<path d="M350 376 h26 l-4 34 h-18 z" fill="#d8c3a0" stroke="' + I + '" stroke-width="1.6"/>';
   s += '<ellipse cx="363" cy="360" rx="14" ry="11" fill="#b7cbb4" stroke="' + I + '" stroke-width="1.6"/>';
+  // 厨房底：门口地垫
+  s += '<rect x="190" y="164" width="88" height="28" rx="4" fill="#e2d3ba" stroke="' + I + '" stroke-width="1.6"/>';
   return s;
 }
 function renderPv() {
   const svg = $('pv');
   if (!svg) return;
   let s = pvRoomShell();
-  const place = (it) => {
-    const box = PV_SLOT[it.slot] || PV_SLOT.floor;
+  const place = (it, spot) => {
     const vb = pvVb(it.svg);
-    const k = Math.min(box.w / vb.w, box.h / vb.h);
-    const dx = box.x + (box.w - vb.w * k) / 2 - vb.x * k;
-    const dy = box.y + (box.h - vb.h * k) - vb.y * k;
+    const k = Math.min(spot.w / vb.w, spot.h / vb.h);
+    const dx = spot.x + (spot.w - vb.w * k) / 2 - vb.x * k;
+    const dy = spot.y + (spot.h - vb.h * k) - vb.y * k;
     return '<g transform="translate(' + dx.toFixed(1) + ',' + dy.toFixed(1) + ') scale(' + k.toFixed(4) + ')">' + pvGroup(it.svg) + '</g>';
   };
-  // 只给已放置的位置画淡蓝高亮框，其余位置保持干净
-  pvItems.forEach(it => {
-    const b = PV_SLOT[it.slot] || PV_SLOT.floor;
-    s += '<rect x="' + (b.x - 3) + '" y="' + (b.y - 3) + '" width="' + (b.w + 6) + '" height="' + (b.h + 6)
-      + '" rx="6" fill="none" stroke="#4c6ef5" stroke-width="1.4" stroke-dasharray="5 4" opacity=".55"/>';
+  // 先给已放置的落点描淡蓝高亮
+  pvItems.forEach((arr, slot) => {
+    arr.forEach((it, i) => {
+      const sl = pvSlotOf(slot);
+      if (!sl.spots.length) return;
+      const b = sl.spots[i % sl.spots.length];
+      s += '<rect x="' + (b.x - 2) + '" y="' + (b.y - 2) + '" width="' + (b.w + 4) + '" height="' + (b.h + 4)
+        + '" rx="5" fill="none" stroke="#4c6ef5" stroke-width="1.3" stroke-dasharray="5 4" opacity=".5"/>';
+    });
   });
-  PV_ORDER.forEach(slot => { if (pvItems.has(slot)) s += place(pvItems.get(slot)); });
+  // 桌面件最后画（压在桌子上），其余按先来后到
+  const keys = Array.from(pvItems.keys()).filter(k => k !== 'desk').concat(pvItems.has('desk') ? ['desk'] : []);
+  keys.forEach(slot => {
+    (pvItems.get(slot) || []).forEach((it, i) => {
+      const sl = pvSlotOf(slot);
+      if (!sl.spots.length) return;
+      s += place(it, sl.spots[i % sl.spots.length]);
+    });
+  });
   svg.innerHTML = s;
 
   const chips = $('pv-chips');
   chips.innerHTML = '';
-  if (!pvItems.size) { chips.innerHTML = '<span style="font-size:11.5px;color:#8a9099">还没放东西</span>'; return; }
-  pvItems.forEach((it, slot) => {
-    const b = document.createElement('button');
-    b.textContent = (it.name || '?') + ' · ' + slot + ' ✕';
-    b.onclick = () => { pvItems.delete(slot); renderPv(); };
-    chips.appendChild(b);
+  let n = 0;
+  pvItems.forEach((arr, slot) => {
+    arr.forEach(it => {
+      n++;
+      const b = document.createElement('button');
+      b.textContent = (it.name || '?') + ' · ' + (pvSlotOf(slot).zh || slot) + ' ✕';
+      b.onclick = () => {
+        const left = (pvItems.get(slot) || []).filter(x => x !== it);
+        if (left.length) pvItems.set(slot, left); else pvItems.delete(slot);
+        renderPv();
+      };
+      chips.appendChild(b);
+    });
   });
+  if (!n) chips.innerHTML = '<span style="font-size:11.5px;color:#8a9099">还没放东西</span>';
 }
 function pvPut(it) {
   if (!it || !it.svg) return;
-  pvItems.set(it.slot || 'floor', it);
+  const slot = it.slot || 'floor';
+  const max = Math.max(1, pvSlotOf(slot).max);
+  const arr = (pvItems.get(slot) || []).filter(x => x.id !== it.id);
+  arr.push(it);
+  pvItems.set(slot, arr.slice(-max));
   renderPv();
 }
 $('pv-clear').onclick = () => { pvItems.clear(); renderPv(); };
@@ -301,6 +334,7 @@ async function load() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if (!j || j.ok === false) throw new Error((j && j.error) || '读不到列表');
+    if (j.slots && Object.keys(j.slots).length) { PST = j.slots; renderPv(); }
     $('tpl').innerHTML = '';
     (j.templates || []).forEach(it => $('tpl').appendChild(card(it, false)));
     $('pending').innerHTML = '';

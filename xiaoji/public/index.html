@@ -1281,7 +1281,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-31';
+const XJ_BUILD = '2026-11-30-32';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -7131,18 +7131,22 @@ const Room = {
 
 /* ---------- 布置小屋 ---------- */
 /* ---------- 上新家具（工作台上架的，出现在布置面板里，带价格） ---------- */
-/* 位置表和 decor-studio.html 的 PV_SLOT 同一套房间坐标（400×520，墙高 176） */
-const DECO_POS = {
-  rug:    { x: 96,  y: 366, w: 216, h: 96,  front: 0 },
-  floor:  { x: 320, y: 330, w: 84,  h: 86,  front: 0 },
-  desk:   { x: 176, y: 300, w: 96,  h: 70,  front: 1 },
-  wall:   { x: 300, y: 16,  w: 72,  h: 64,  front: 0 },
-  window: { x: 28,  y: 30,  w: 78,  h: 74,  front: 0 },
-  shelf:  { x: 288, y: 112, w: 100, h: 214, front: 0 }
+/* 槽位表以 worker 的 DECO_SLOTS 为准（list 的 slots 下发）；这份只在接口拿不到时兜底。
+   坐标是房间的 400×520（墙高 176），和工作台预览、房间渲染共用一套。 */
+const DECO_SLOT_FALLBACK = {
+  floor:    { zh: '地面',   max: 3, spots: [{ x: 320, y: 330, w: 84, h: 86 }, { x: 8, y: 400, w: 76, h: 78 }, { x: 328, y: 430, w: 88, h: 74 }] },
+  wall:     { zh: '墙面',   max: 3, spots: [{ x: 288, y: 16, w: 100, h: 76 }, { x: 112, y: 76, w: 80, h: 64 }, { x: 200, y: 8, w: 52, h: 40 }] },
+  desk:     { zh: '桌面',   max: 2, spots: [{ x: 180, y: 298, w: 66, h: 72 }, { x: 230, y: 306, w: 48, h: 62 }] },
+  rug:      { zh: '地毯',   max: 1, spots: [{ x: 96, y: 366, w: 216, h: 96 }] },
+  window:   { zh: '窗台',   max: 1, spots: [{ x: 28, y: 30, w: 78, h: 74 }] },
+  shelf:    { zh: '书架',   max: 2, spots: [{ x: 290, y: 118, w: 96, h: 108 }, { x: 290, y: 232, w: 96, h: 90 }] },
+  shelfTop: { zh: '书架顶', max: 2, spots: [{ x: 284, y: 58, w: 46, h: 40 }, { x: 334, y: 60, w: 50, h: 38 }] },
+  bed:      { zh: '枕边',   max: 2, spots: [{ x: 34, y: 304, w: 60, h: 50 }, { x: 108, y: 336, w: 54, h: 46 }] },
+  door:     { zh: '门口',   max: 1, spots: [{ x: 190, y: 162, w: 88, h: 30 }] },
+  ceiling:  { zh: '挂饰',   max: 2, spots: [{ x: 150, y: 0, w: 80, h: 34 }, { x: 44, y: 0, w: 58, h: 28 }] }
 };
-const DECO_SLOT_ZH = { rug: '地毯', floor: '地面', desk: '桌面', wall: '墙面', window: '窗台', shelf: '书架' };
 const DecoShop = {
-  items: [], at: 0, loading: null,
+  items: [], slots: DECO_SLOT_FALLBACK, at: 0, loading: null,
   async lib(force) {
     if (!force && this.items.length && Date.now() - this.at < 60000) return this.items;
     if (!force && this.loading) return this.loading;
@@ -7151,11 +7155,21 @@ const DecoShop = {
         const r = await fetch('/api/deco?action=list');
         const j = await r.json();
         if (j && j.ok !== false && Array.isArray(j.shop)) { this.items = j.shop; this.at = Date.now(); }
+        if (j && j.slots && Object.keys(j.slots).length) this.slots = j.slots;
       } catch (e) { /* 离线时就用上次的 */ }
       this.loading = null;
       return this.items;
     })();
     return this.loading;
+  },
+  slotOf(key) {
+    const s = this.slots && this.slots[key];
+    return (s && s.spots && s.spots.length) ? s : { zh: key, max: 1, spots: [] };
+  },
+  pos(key, i) {
+    const s = this.slotOf(key);
+    if (!s.spots.length) return null;
+    return s.spots[i % s.spots.length];
   },
   /* 拥有记录跟商城共用一份（settings.ownedDeco），买过的地方都一样认 */
   owned() { return Array.isArray(settings.ownedDeco) ? settings.ownedDeco : []; },
@@ -7163,9 +7177,24 @@ const DecoShop = {
     return this.owned().indexOf(id) >= 0
       || !!((LS.get('xj_deco_owned', {}) || {})[id]);
   },
-  equipMap() { const m = LS.get('xj_deco_equip', {}); return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {}; },
+  /* 装备表统一成 {slot: [id, ...]}，兼容早期存的单个 id 字符串 */
+  equipMap() {
+    const raw = LS.get('xj_deco_equip', {});
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(k => {
+      const v = raw[k];
+      if (Array.isArray(v)) { if (v.length) out[k] = v.slice(); }
+      else if (typeof v === 'string' && v) out[k] = [v];
+      else if (v && typeof v === 'object' && v.id) out[k] = [v.id];
+    });
+    return out;
+  },
+  saveEquip(m) { LS.set('xj_deco_equip', m); },
+  equipped(key) { return this.equipMap()[key] || []; },
+  isWearing(id) { const m = this.equipMap(); return Object.keys(m).some(k => m[k].indexOf(id) >= 0); },
   byId(id) { return this.items.filter(x => x.id === id)[0] || null; },
-  /* 把一件 SVG 缩放到槽位里；内层 <svg> 换成 <g>，否则会另开 viewport */
+  /* 把一件 SVG 缩放到落点里；内层 <svg> 换成 <g>，否则会另开 viewport */
   place(it, pos) {
     const svg = String(it.svg || '');
     const m = /viewBox=["']([^"']+)["']/i.exec(svg);
@@ -7181,14 +7210,16 @@ const DecoShop = {
   paint() {
     const back = $('slot-deco-back'), front = $('slot-deco-front');
     if (!back || !front) return;
-    const eq = this.equipMap();
+    const map = this.equipMap();
     let b = '', f = '';
-    Object.keys(eq).forEach(slot => {
-      const it = this.byId(eq[slot]);
-      const pos = DECO_POS[slot];
-      if (!it || !pos || !it.svg) return;
-      const g = this.place(it, pos);
-      if (pos.front) f += g; else b += g;
+    Object.keys(map).forEach(slot => {
+      map[slot].forEach((id, i) => {
+        const it = this.byId(id);
+        const p = this.pos(slot, i);
+        if (!it || !p || !it.svg) return;
+        const g = this.place(it, p);
+        if (slot === 'desk') f += g; else b += g;
+      });
     });
     if (back.innerHTML !== b) back.innerHTML = b;
     if (front.innerHTML !== f) front.innerHTML = f;
@@ -7209,14 +7240,28 @@ const DecoShop = {
     const it = this.byId(id);
     if (!it) return;
     if (!this.bought(id)) { toast('还没买下这件'); return; }
-    const m = this.equipMap(); m[it.slot] = id; LS.set('xj_deco_equip', m);
+    const slot = it.slot || 'floor';
+    const max = Math.max(1, this.slotOf(slot).max);
+    const map = this.equipMap();
+    const arr = map[slot] || [];
+    if (arr.indexOf(id) < 0) arr.push(id);
+    const dropped = arr.length > max ? arr.length - max : 0;
+    map[slot] = arr.slice(-max);
+    this.saveEquip(map);
     this.paint();
     if (typeof Decor !== 'undefined') Decor.render();
-    if (!quiet) toast('放屋里了：' + it.name);
-    if (!quiet && Room.shown) Room.say(it.name + '，放 ' + (DECO_SLOT_ZH[it.slot] || '屋里') + '了。');
+    if (!quiet) {
+      const zh = this.slotOf(slot).zh;
+      toast('放屋里了：' + it.name + (dropped ? '（' + zh + '位子满了，最早上的一件收起来了）' : ''));
+      if (Room.shown) Room.say(it.name + '，放' + zh + '了。');
+    }
   },
-  takeOff(slot) {
-    const m = this.equipMap(); delete m[slot]; LS.set('xj_deco_equip', m);
+  takeOff(slot, id) {
+    const map = this.equipMap();
+    const arr = map[slot] || [];
+    map[slot] = id ? arr.filter(x => x !== id) : [];
+    if (!map[slot].length) delete map[slot];
+    this.saveEquip(map);
     this.paint();
     if (typeof Decor !== 'undefined') Decor.render();
     toast('收起来了');
@@ -7226,9 +7271,10 @@ function decoBuy(id) { DecoShop.buy(id); }
 function decoWear(id) {
   const it = DecoShop.byId(id);
   if (!it) return;
-  if (DecoShop.equipMap()[it.slot] === id) DecoShop.takeOff(it.slot);
+  if (DecoShop.isWearing(id)) DecoShop.takeOff(it.slot, id);
   else DecoShop.wear(id);
 }
+function decoTakeOffAll(slot) { DecoShop.takeOff(slot); }
 const DECOR_ITEMS = [
   { slot: 'rug', key: 'cream', name: '奶油地毯', src: 'free', need: '连续 3 天有记录', c: { type: 'streakAny', n: 3 } },
   { slot: 'rug', key: 'weave', name: '编织地毯', src: 'free', need: '浇水 7 次', c: { type: 'water', n: 7 } },
@@ -7387,9 +7433,11 @@ const Decor = {
   /* 上新的家具卡：内联 SVG 预览 + 名字 + 稀有度 + 价格按钮 */
   shopCard(it) {
     const own = DecoShop.bought(it.id);
-    const cur = DecoShop.equipMap()[it.slot] === it.id;
+    const cur = DecoShop.isWearing(it.id);
     const rar = it.rarity === 'legend' ? '传说' : (it.rarity === 'rare' ? '稀有' : '新品');
-    const slotZh = DECO_SLOT_ZH[it.slot] || it.slot;
+    const sl = DecoShop.slotOf(it.slot);
+    const slotZh = sl.zh || it.slot;
+    const used = DecoShop.equipped(it.slot).length;
     let foot;
     if (own) {
       foot = '<button class="dc-btn ' + (cur ? 'ghost' : '') + '" onclick="decoWear(\'' + it.id + '\')">'
@@ -7404,7 +7452,7 @@ const Decor = {
     return '<div class="dc-card">'
       + '<div class="dc-prev">' + inner + '</div>'
       + '<div class="dc-nm">' + escapeHtml(it.name || '?') + '<span class="dc-tag">' + rar + '</span></div>'
-      + '<div class="dc-src">' + escapeHtml(slotZh) + (it.note ? ' · ' + escapeHtml(it.note) : '') + '</div>'
+      + '<div class="dc-src">' + escapeHtml(slotZh) + ' ' + used + '/' + Math.max(1, sl.max) + (it.note ? ' · ' + escapeHtml(it.note) : '') + '</div>'
       + foot + '</div>';
   },
   render() {

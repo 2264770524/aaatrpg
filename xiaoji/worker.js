@@ -733,7 +733,21 @@ async function backupApi(request, env) {
    流程：调模型生成候选 → 校验 → 存 KV（pending）→ 页面审核 → 上架到 deco:shop
    校验不过的直接丢弃，不让它有机会出现在页面上。
 */
-const DECO_SLOT = ['floor', 'wall', 'desk', 'rug', 'window', 'shelf'];
+/* 房间槽位：key → 中文名 + 最多能放几件 + 每件的落点（房间坐标 400×520，墙高 176）
+   前端的房间渲染和工作台预览都用这张表，接口通过 list 的 slots 下发，别在页面里另抄一份 */
+const DECO_SLOTS = {
+  floor:    { zh: '地面',   max: 3, spots: [{ x: 320, y: 330, w: 84, h: 86 }, { x: 8, y: 400, w: 76, h: 78 }, { x: 328, y: 430, w: 88, h: 74 }] },
+  wall:     { zh: '墙面',   max: 3, spots: [{ x: 288, y: 16, w: 100, h: 76 }, { x: 112, y: 76, w: 80, h: 64 }, { x: 200, y: 8, w: 52, h: 40 }] },
+  desk:     { zh: '桌面',   max: 2, spots: [{ x: 180, y: 298, w: 66, h: 72 }, { x: 230, y: 306, w: 48, h: 62 }] },
+  rug:      { zh: '地毯',   max: 1, spots: [{ x: 96, y: 366, w: 216, h: 96 }] },
+  window:   { zh: '窗台',   max: 1, spots: [{ x: 28, y: 30, w: 78, h: 74 }] },
+  shelf:    { zh: '书架',   max: 2, spots: [{ x: 290, y: 118, w: 96, h: 108 }, { x: 290, y: 232, w: 96, h: 90 }] },
+  shelfTop: { zh: '书架顶', max: 2, spots: [{ x: 284, y: 58, w: 46, h: 40 }, { x: 334, y: 60, w: 50, h: 38 }] },
+  bed:      { zh: '枕边',   max: 2, spots: [{ x: 34, y: 304, w: 60, h: 50 }, { x: 108, y: 336, w: 54, h: 46 }] },
+  door:     { zh: '门口',   max: 1, spots: [{ x: 190, y: 162, w: 88, h: 30 }] },
+  ceiling:  { zh: '挂饰',   max: 2, spots: [{ x: 150, y: 0, w: 80, h: 34 }, { x: 44, y: 0, w: 58, h: 28 }] }
+};
+const DECO_SLOT = Object.keys(DECO_SLOTS);
 const DECO_STYLES = {
   jp:        { zh: '日式',   hint: '原木色、低饱和、留白多，榻榻米与纸门的质感' },
   nordic:    { zh: '北欧',   hint: '浅木、白灰、几何线条，简洁但有细节' },
@@ -780,7 +794,7 @@ const DECO_FILLS = ['小巧（占画面约三成）', '中等（约五成五）'
 const DECO_PROMPT = `你是 2D 手绘房间的场景美术。请生成 N 件小家具/摆件，用 SVG 画。
 硬性要求：
 - 输出严格 JSON 数组，不要任何解释、不要 markdown 代码块
-- 每项字段：{"name":"中文名(≤8字)","slot":"floor|wall|desk|rug|window|shelf","price":数字(30~600),"note":"一句推荐语(≤24字，像小机在跟主人说话)","svg":"<svg viewBox=\\"0 0 100 100\\">...</svg>"}
+- 每项字段：{"name":"中文名(≤8字)","slot":"floor|wall|desk|rug|window|shelf|shelfTop|bed|door|ceiling","price":数字(30~600),"note":"一句推荐语(≤24字，像小机在跟主人说话)","svg":"<svg viewBox=\\"0 0 100 100\\">...</svg>"}
 - svg 必须自带 viewBox="0 0 100 100"，所有图形画在 0~100 范围内，超出会被丢
 - 只用 path / rect / circle / ellipse / line / polygon / g，不要 script、不要 image、不要外链、不要文字
 - 线条粗细 1.5~2.5，圆角，暖色系，和手绘小房间协调
@@ -899,6 +913,7 @@ async function decoGenerate(env, count, styleKey, theme) {
           + (recentNames.length ? '已经上过这些，别再做造型雷同的：' + recentNames.join('、') + '\n' : '')
           + '这一批统一用这个构图层（每件都按它摆）：' + layout.zh + '。\n'
           + '每件的主形 / 主色 / 占位按下表执行，顺序就是输出顺序，不许互换：\n' + axisLines + '\n'
+          + 'slot 尽量分散：同一批里不要超过两件落在同一个 slot（地面 3 件位、墙面 3 件位、书架/桌面/枕边/书架顶各 2 件位、地毯/窗台/门口 1 件位）。\n'
           + '下面 ' + fewShot.length + ' 件只是画法参照（线条粗细、圆角、上色手感），造型、物体、构图一律不要照抄，也不要再出现它们本身：\n'
           + fewShot.map(t => t.name + '：' + t.svg).join('\n') }
       ]
@@ -1055,6 +1070,7 @@ async function decoApi(request, env, url) {
     return json({
       ok: true,
       templates: DECO_TEMPLATES,
+      slots: DECO_SLOTS,
       pending: list.filter(x => x.state === 'pending'),
       shop: list.filter(x => x.state === 'shop'),
       sets: decoSets(list),

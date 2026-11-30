@@ -83,6 +83,28 @@ xiaoji/public/index.html            # 主站；「⋯ → 🆕 上新」打开�
 - 放进房间同样要把内层 `<svg>` 换成 `<g>` 再 translate+scale（`DecoShop.place`）。
 - 首屏 1.5s 后预热一次货架（`DecoShop.lib().then(paint)`），不然刷新后房间里的摆件要等打开面板才出现。
 
+## 5.9 槽位体系（10 类 / 19 个落点）
+
+槽位权威定义在 `worker.js` 的 `DECO_SLOTS`，**通过 `GET /api/deco?action=list` 的 `slots` 下发**；`public/index.html`、`public/decor-studio.html` 各留一份 `DECO_SLOT_FALLBACK` / `PV_SLOT_FALLBACK` 兜底，三处坐标必须一致（改就三处一起改）。
+
+| slot | 中文 | max | 用在哪 |
+|---|---|---|---|
+| floor | 地面 | 3 | 地面摆件（右下、左下、右下角） |
+| wall | 墙面 | 3 | 挂件：书架上方、钟下方、门上方 |
+| desk | 桌面 | 2 | 桌面小物（前层，压在桌子上） |
+| rug | 地毯 | 1 | 地毯本身 |
+| window | 窗台 | 1 | 窗内摆件 |
+| shelf | 书架 | 2 | 架上两层 |
+| shelfTop | 书架顶 | 2 | 架顶小摆件 |
+| bed | 枕边 | 2 | 床头 / 床尾 |
+| door | 门口 | 1 | 门垫上 |
+| ceiling | 挂饰 | 2 | 吊顶（吊灯 / 风铃） |
+
+- 装备表 `xj_deco_equip = {slot: [id, ...]}`，值统一按数组读（`DecoShop.equipMap()` 会把早期的单个 id 字符串归一化）。
+- 超过 `max` 时挤掉最早上的一件，并 toast 提示。
+- `desk` 走 `#slot-deco-front`（压在桌子上），其余走 `#slot-deco-back`。
+- 生成端 `DECO_SLOT` 由这张表生成，提示词里要求「同一批不超过两件落在同一 slot」。
+
 ## 6. 渲染注意（踩过的坑）
 
 - 工作台**不要用 `<img src="data:image/svg+xml,...">`**：模板缺 `xmlns` 会破图、且 SW 会缓存旧页面。现在是**内联 SVG**（`<div class="thumb">` 直接塞 `<svg>`），最稳。
