@@ -59,6 +59,7 @@ export default {
     if (url.pathname === '/api/backup') return backupApi(request, env);
     if (url.pathname === '/api/deco') return decoApi(request, env, url);
     if (url.pathname === '/api/mail') return mailApi(request, env, url);
+    if (url.pathname === '/api/ledger') { const no = needAuth(request, env); if (no) return no; return ledgerApi(request, env); }
     if (url.pathname === '/api/push/key') return pushKeyApi(request, env);
     if (url.pathname === '/api/push/subscribe') return pushSubApi(request, env);
     if (url.pathname === '/api/push/send') return pushSendApi(request, env);
@@ -1294,6 +1295,46 @@ async function decoApi(request, env, url) {
   return json({ ok: false, error: 'action 不认识' }, 400, request);
 }
 
+
+/* ================= 账本云同步 =================
+   GET  /api/ledger              读云端账本
+   POST /api/ledger {items,dels} 合并写入（按 id 取并集，同 id 取 at 较新的；dels 是删掉的 id，永久记住）
+   只存账本，不碰 settings / 消息，所以和整份备份互不影响。
+*/
+async function readLedgerCloud(env) {
+  try {
+    const v = JSON.parse(await env.XJ_KV.get('ledger') || '{}');
+    return { items: Array.isArray(v.items) ? v.items : [], dels: Array.isArray(v.dels) ? v.dels.map(String) : [] };
+  } catch (e) { return { items: [], dels: [] }; }
+}
+async function ledgerApi(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors(request) });
+  if (request.method === 'GET') {
+    const d = await readLedgerCloud(env);
+    return json({ ok: true, items: d.items, dels: d.dels, at: Number(await env.XJ_KV.get('ledger_at') || 0) }, 200, request);
+  }
+  if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405, request);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const items = (Array.isArray(body.items) ? body.items : []).filter(x => x && x.id).slice(-500);
+  const dels = (Array.isArray(body.dels) ? body.dels : []).map(String).slice(-300);
+  const cur = await readLedgerCloud(env);
+  const map = new Map();
+  cur.items.forEach(x => { if (x && x.id) map.set(String(x.id), x); });
+  items.forEach(x => {
+    const k = String(x.id);
+    const old = map.get(k);
+    if (!old || String(x.at || '') >= String(old.at || '')) map.set(k, x);
+  });
+  const delSet = new Set(cur.dels.concat(dels));
+  let merged = Array.from(map.values()).filter(x => !delSet.has(String(x.id)));
+  merged.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+  merged = merged.slice(-500);
+  const delsArr = Array.from(delSet).slice(-300);
+  await env.XJ_KV.put('ledger', JSON.stringify({ items: merged, dels: delsArr }));
+  await env.XJ_KV.put('ledger_at', String(Date.now()));
+  return json({ ok: true, items: merged, dels: delsArr, count: merged.length, at: Date.now() }, 200, request);
+}
 
 /* ================= Web Push（空包推送） =================
    只签 VAPID JWT 发一个没有正文的推，SW 醒来后自己回站点取内容。

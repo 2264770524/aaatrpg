@@ -212,6 +212,8 @@
     padding: 7px 13px; font-size: 13px; color: var(--text-sub); cursor: pointer;
   }
   .chip.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+  .lg-sync-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 2px 12px; font-size: 12px; color: var(--text-sub); }
+  .lg-sync-row .btn { padding: 5px 10px; font-size: 12px; border-radius: 999px; }
   .ledger-row {
     display: flex; align-items: center; gap: 10px; background: var(--card);
     border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px;
@@ -1139,6 +1141,10 @@
         <div class="kpi"><div class="n" id="lg-month">¥0</div><div class="l">本月</div></div>
         <div class="kpi"><div class="n" id="lg-count">0</div><div class="l">本月笔数</div></div>
       </div>
+      <div class="lg-sync-row">
+        <span id="lg-sync">只在本地</span>
+        <button class="btn ghost" id="lg-sync-now">同步到云端</button>
+      </div>
       <div class="field">
         <label>记一笔（也可以在聊天里直接说「今天买奶茶花了 12」）</label>
         <div style="display:flex;gap:8px">
@@ -1153,7 +1159,7 @@
       </div>
       <div class="sub-title" style="margin-top:0;border-top:none;padding-top:4px">最近记录</div>
       <div id="lg-list"></div>
-      <p class="hint">记录只存在这台手机。每天到你设的时间还没记，小机会在聊天里提醒你一句；提醒只在你打开着这个页面时生效。</p>
+      <p class="hint">记录默认存在这台手机；在设置里填了站点口令后会自动同步到云端，换设备也能看到同一本账。每天到你设的时间还没记，小机会在聊天里提醒你一句；提醒只在你打开着这个页面时生效。</p>
     </div>
 
   </section>
@@ -1295,7 +1301,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-37';
+const XJ_BUILD = '2026-11-30-38';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -3835,6 +3841,44 @@ function fmtYuan(v) {
   return '¥' + n.toFixed(2);
 }
 function saveLedger() { LS.set('xj_ledger', ledger); }
+let ledgerDels = LS.get('xj_ledger_del', []);
+let ledgerSyncTimer = 0, ledgerSyncing = false, ledgerSyncAt = Number(LS.get('xj_ledger_sync_at', 0)) || 0;
+function saveLedgerDels() { LS.set('xj_ledger_del', ledgerDels.slice(-300)); }
+function markLedgerDel(ids) {
+  ids.forEach(id => { if (id && !ledgerDels.includes(String(id))) ledgerDels.push(String(id)); });
+  saveLedgerDels();
+}
+function ledgerSyncStatus(txt) { const el = $('lg-sync'); if (el) el.textContent = txt; }
+function ledgerSyncLabel() {
+  if (!String(settings.appToken || '').trim()) return '只在本地 · 设置里填站点口令后自动同步';
+  if (!ledgerSyncAt) return '点「同步」把账本送上云';
+  const d = new Date(ledgerSyncAt);
+  const t = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return ledger.length + ' 笔 · ' + t + ' 同步过';
+}
+function scheduleLedgerSync() { clearTimeout(ledgerSyncTimer); ledgerSyncTimer = setTimeout(() => { ledgerSync(true); }, 6000); }
+async function ledgerSync(silent) {
+  if (ledgerSyncing) return;
+  if (!String(settings.appToken || '').trim()) { ledgerSyncStatus(ledgerSyncLabel()); return; }
+  ledgerSyncing = true;
+  if (!silent) ledgerSyncStatus('同步中…');
+  try {
+    const r = await fetch('/api/ledger', { method: 'POST', headers: xjHeaders(), body: JSON.stringify({ items: ledger, dels: ledgerDels }) });
+    const d = await r.json();
+    if (!d || !d.ok) throw new Error((d && d.error) || '同步失败');
+    const by = new Map(ledger.map(x => [String(x.id), x]));
+    (d.items || []).forEach(x => { if (x && x.id && !by.has(String(x.id))) ledger.push(x); });
+    ledgerDels = (d.dels || []).map(String).slice(-300);
+    ledger = ledger.filter(x => !ledgerDels.includes(String(x.id)));
+    ledger.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+    saveLedger(); saveLedgerDels();
+    ledgerSyncAt = Number(d.at) || Date.now(); LS.set('xj_ledger_sync_at', ledgerSyncAt);
+    try { renderLedger(); } catch (e) {}
+    ledgerSyncStatus(ledgerSyncLabel());
+  } catch (e) {
+    ledgerSyncStatus('同步失败 · ' + String(e.message || e).slice(0, 30));
+  } finally { ledgerSyncing = false; }
+}
 function saveWallet() { LS.set('xj_wallet', wallet); }
 function saveOrders() { LS.set('xj_orders', orders); }
 function saveItems() { LS.set('xj_items', items); }
@@ -3851,6 +3895,7 @@ function ledgerAdd(amount, cat, note, src) {
   });
   saveLedger();
   try { afterLedgerAdd(a); } catch (e) {}
+  scheduleLedgerSync();
   return true;
 }
 
@@ -3886,8 +3931,9 @@ function ledgerCardHtml(r, mid) {
 function undoLedger(id, mid) {
   const idx = ledger.findIndex(l => l.id === id);
   if (idx < 0) return;
+  markLedgerDel([ledger[idx].id]);
   ledger.splice(idx, 1);
-  saveLedger();
+  saveLedger(); scheduleLedgerSync();
   const m = findMsgByMid(mid);
   if (m && m.ledgerRec) m.ledgerRec.undo = true;
   saveAll(); renderMessages();
@@ -4043,12 +4089,15 @@ function renderLedger() {
   });
   list.querySelectorAll('[data-lid]').forEach(b => {
     b.onclick = () => {
+      markLedgerDel([b.dataset.lid]);
       ledger = ledger.filter(x => x.id !== b.dataset.lid);
-      saveLedger(); renderLedger(); toast('已删除');
+      saveLedger(); renderLedger(); toast('已删除'); scheduleLedgerSync();
     };
   });
 }
 
+$('lg-sync-now').onclick = () => { ledgerSync(false); };
+if (String(settings.appToken || '').trim()) setTimeout(() => { ledgerSync(true); }, 1200);
 $('lg-add').onclick = () => {
   const amt = parseFloat($('lg-amt').value);
   if (!(amt > 0)) { toast('先填个金额'); return; }
@@ -4061,8 +4110,9 @@ $('lg-today-del').onclick = () => {
   const n = ledger.filter(l => l.date === today).length;
   if (!n) { toast('今天还没有记录'); return; }
   if (!confirm('删掉今天这 ' + n + ' 条记录？')) return;
+  markLedgerDel(ledger.filter(l => l.date === today).map(l => l.id));
   ledger = ledger.filter(l => l.date !== today);
-  saveLedger(); renderLedger(); toast('已删除');
+  saveLedger(); renderLedger(); toast('已删除'); scheduleLedgerSync();
 };
 
 /* ================= 饮食记录 ================= */
@@ -5411,6 +5461,7 @@ window.XJBridge = {
       || (isFinite(num) && Math.abs(l.amount - num) < 0.011));
     if (!cands.length) return { ok: false, err: '账本里没找到这一笔' };
     const l = cands.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+    markLedgerDel([l.id]);
     ledger = ledger.filter(x => x !== l);
     messages.forEach(m => { if (m.ledgerRec && m.ledgerRec.id === l.id) m.ledgerRec.undo = true; });
     saveLedger(); saveAll(); renderMessages(); try { renderLedger(); } catch (e) {}
