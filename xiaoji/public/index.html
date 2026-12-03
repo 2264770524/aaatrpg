@@ -1301,7 +1301,7 @@
 
 <script>
 /* ================= 构建标记 ================= */
-const XJ_BUILD = '2026-11-30-38';
+const XJ_BUILD = '2026-11-30-40';
 window.XJ_BUILD = XJ_BUILD;
 
 /* ================= 人设（系统提示词） ================= */
@@ -1607,7 +1607,7 @@ document.querySelectorAll('nav button').forEach(btn => {
     $(btn.dataset.view).classList.add('active');
     if (btn.dataset.view === 'mem-view') { renderMemories(); tidyMemories(); }
     if (btn.dataset.view === 'char-view') renderChars();
-    if (btn.dataset.view === 'ledger-view') renderLedger();
+    if (btn.dataset.view === 'ledger-view') { renderLedger(); ledgerSync(true); }
     if (btn.dataset.view === 'diet-view') renderDiet();
     if (btn.dataset.view === 'shop-view') renderShop();
     if (btn.dataset.view === 'room-view') Room.show();
@@ -1878,7 +1878,12 @@ function genericArg(st) {
 function stepOutBrief(st) {
   const o = st.out || {};
   if (st.tool === 'query_ledger') return o.ok ? ('共 ' + o.count + ' 笔 ¥' + o.total) : (o.err || '没查到');
-  if (st.tool === 'add_ledger') return o.ok ? ('记上 ¥' + o.amount + ' · ' + o.cat) : (o.err || '没记上');
+  if (st.tool === 'add_ledger') {
+    if (!o.ok) return (o.err || '没记上');
+    const its = o.items || [];
+    if (its.length > 1) return '记上 ' + its.length + ' 笔 ¥' + (Math.round(its.reduce((x, y) => x + y.amount, 0) * 100) / 100);
+    return '记上 ¥' + ((its[0] && its[0].amount) ?? o.amount) + ' · ' + ((its[0] && its[0].cat) || o.cat || '');
+  }
   if (st.tool === 'query_diet') return o.ok ? ('近 ' + o.days + ' 天 ' + o.count + ' 条') : (o.err || '没查到');
   if (st.tool === 'add_diet') return o.ok ? ('记上 ' + o.meal + ' · ' + o.text) : (o.err || '没记上');
   if (st.tool === 'search_memory') return o.ok ? '搜到相关记忆' : (o.err || '没搜到');
@@ -1898,7 +1903,10 @@ function stepsHtml(steps) {
     let arg = '';
     try {
       if (st.tool === 'query_ledger') arg = { today: '今天', week: '本周', month: '本月', all: '全部' }[st.args && st.args.range] || '';
-      if (st.tool === 'add_ledger') arg = String((st.args && st.args.note) || '');
+      if (st.tool === 'add_ledger') {
+        const ai = (st.args && Array.isArray(st.args.items)) ? st.args.items : [];
+        arg = ai.length > 1 ? (ai.length + ' 笔') : String((st.args && st.args.note) || (ai[0] && ai[0].note) || '');
+      }
       if (st.tool === 'query_diet') arg = '近 ' + ((st.args && st.args.days) || 7) + ' 天';
       if (st.tool === 'add_diet') arg = String((st.args && st.args.text) || '');
       if (st.tool === 'search_memory') arg = String((st.args && st.args.q) || '');
@@ -2775,23 +2783,30 @@ async function replyAs(p, participants, opt) {
     }
     // 模型记的账：直接入账，挂一张可撤销的卡片
     if (ledgerReqs.length) {
-      const r = ledgerReqs[0];
-      const amt = Math.round(Number(r.amount) * 100) / 100;
+      // 一句话里可能有几笔（模型会写多条 [[LEDGER:..]]），全都要记，不能只记第一条
       const last = messages[messages.length - 1];
-      if (amt > 0 && amt <= 5000 && last && last.role === 'assistant') {
-        // 同一笔别记两次（模型有时会把系统已经自动记的说一遍）
+      const recs = [];
+      ledgerReqs.forEach(r => {
+        const amt = Math.round(Number(r.amount) * 100) / 100;
+        if (!(amt > 0) || amt > 5000) return;
         const dup = ledger.some(l => Math.abs(Number(l.amount) - amt) < 0.01
+          && String(l.note || '') === String(r.note || '')
           && Math.abs(Date.now() - new Date(l.at).getTime()) < 30 * 60 * 1000);
-        if (!dup) {
-          const cat = normCat(r.cat, r.note);
-          const id = uid('lg');
-          ledger.push({ id, date: todayStr(), at: new Date().toISOString(), amount: amt, cat, note: r.note, src: 'ai' });
-          saveLedger();
-          last.ledgerRec = { id, amount: amt, cat, note: r.note, undo: false };
-          if ($('lg-today')) renderLedger();
-          saveAll(); renderMessages();
-          toast('记上了 ' + amt + ' 元 · ' + cat);
-        }
+        if (dup) return;
+        const cat = normCat(r.cat, r.note);
+        const id = uid('lg');
+        ledger.push({ id, date: todayStr(), at: new Date().toISOString(), amount: amt, cat, note: r.note, src: 'ai' });
+        recs.push({ id, amount: amt, cat, note: r.note, undo: false });
+      });
+      if (recs.length && last && last.role === 'assistant') {
+        saveLedger();
+        last.ledgerRec = recs[0];
+        if (recs.length > 1) last.ledgerRecs = recs;
+        if ($('lg-today')) renderLedger();
+        saveAll(); renderMessages();
+        const sum = recs.reduce((a, b) => a + b.amount, 0);
+        toast(recs.length > 1 ? ('记上了 ' + recs.length + ' 笔，共 ' + sum + ' 元') : ('记上了 ' + recs[0].amount + ' 元 · ' + recs[0].cat));
+        scheduleLedgerSync();
       }
     }
     // 模型记的饮食：直接入本，挂一张可删的卡片
@@ -3842,7 +3857,7 @@ function fmtYuan(v) {
 }
 function saveLedger() { LS.set('xj_ledger', ledger); }
 let ledgerDels = LS.get('xj_ledger_del', []);
-let ledgerSyncTimer = 0, ledgerSyncing = false, ledgerSyncAt = Number(LS.get('xj_ledger_sync_at', 0)) || 0;
+let ledgerSyncTimer = 0, ledgerSyncing = false, ledgerRetry = false, ledgerSyncAt = Number(LS.get('xj_ledger_sync_at', 0)) || 0;
 function saveLedgerDels() { LS.set('xj_ledger_del', ledgerDels.slice(-300)); }
 function markLedgerDel(ids) {
   ids.forEach(id => { if (id && !ledgerDels.includes(String(id))) ledgerDels.push(String(id)); });
@@ -3877,6 +3892,7 @@ async function ledgerSync(silent) {
     ledgerSyncStatus(ledgerSyncLabel());
   } catch (e) {
     ledgerSyncStatus('同步失败 · ' + String(e.message || e).slice(0, 30));
+    if (!ledgerRetry) { ledgerRetry = true; setTimeout(() => { ledgerRetry = false; ledgerSync(true); }, 20000); }
   } finally { ledgerSyncing = false; }
 }
 function saveWallet() { LS.set('xj_wallet', wallet); }

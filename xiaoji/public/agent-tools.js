@@ -179,19 +179,40 @@
 
   register({
     name: 'add_ledger', group: '账本', tier: 1,
-    label: '记账', desc: '记一笔账。用户明确让你记账、或说了金额并要求记下时用。',
+    label: '记账',
+    desc: '记一笔或多笔账。一句话里说了好几样东西、各自有价钱时，用 items 拆成多条一次记完，不要只记第一样；只给了一个总金额就记一条。金额单位是元："两块五"=2.5，"两分钱"=0.02，"三毛"=0.3。',
     parameters: P({
-      amount: { type: 'number', description: '金额，单位元，必须大于 0' },
+      amount: { type: 'number', description: '合计金额（元）。只有一笔时用它；多笔时填这几种的总额' },
       cat: S_('分类', ['吃饭', '零食饮料', '娱乐', '交通', '购物', '其他']),
-      note: { type: 'string', description: '备注，10 字以内' }
-    }, ['amount', 'cat']),
+      note: { type: 'string', description: '备注，20 字以内' },
+      items: {
+        type: 'array',
+        description: '要拆成多笔时放这里，每样东西一条；只有一笔就不用填',
+        items: P({
+          amount: { type: 'number', description: '这一笔的金额，单位元' },
+          cat: S_('分类', ['吃饭', '零食饮料', '娱乐', '交通', '购物', '其他']),
+          note: { type: 'string', description: '这一笔买了什么，20 字以内' }
+        }, ['amount'])
+      }
+    }, []),
     run: function (a) {
-      var amt = round2(a.amount);
-      if (!(amt > 0)) return { ok: false, err: '金额不对' };
-      var cat = B().normCat ? B().normCat(a.cat, a.note) : (a.cat || '其他');
+      var list = (Array.isArray(a.items) && a.items.length)
+        ? a.items
+        : (a.amount != null && a.amount !== '' ? [{ amount: a.amount, cat: a.cat, note: a.note }] : []);
+      if (!list.length) return { ok: false, err: '没给金额' };
       if (!B().addLedger) return { ok: false, err: '页面没提供记账接口' };
-      if (!B().addLedger(amt, cat, String(a.note || '').slice(0, 20))) return { ok: false, err: '金额超出范围，没记' };
-      return { ok: true, amount: amt, cat: cat };
+      var done = [], bad = [];
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i] || {};
+        var amt = round2(it.amount);
+        if (!(amt > 0)) { bad.push('第' + (i + 1) + '笔金额不对'); continue; }
+        var cat = B().normCat ? B().normCat(it.cat || a.cat, it.note || a.note) : (it.cat || a.cat || '其他');
+        var note = String(it.note || a.note || '').slice(0, 20);
+        if (B().addLedger(amt, cat, note)) done.push({ amount: amt, cat: cat, note: note });
+        else bad.push('第' + (i + 1) + '笔超出范围');
+      }
+      if (!done.length) return { ok: false, err: bad.join('；') || '没记上' };
+      return { ok: true, count: done.length, items: done, bad: bad.length ? bad : undefined };
     }
   });
 
